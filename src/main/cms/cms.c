@@ -598,14 +598,14 @@ void cmsMenuOpen(void) {
     } else {
         smallScreen       = false;
         linesPerMenuItem  = 1;
-#if defined(USE_HDZERO_OSD)
+#if defined(USE_HDZERO_OSD) || defined(USE_MSP_DISPLAYPORT)
     if ((vcdProfile()->video_system == VIDEO_SYSTEM_HD) && (pCurrentDisplay->cols > 30))
         { leftMenuColumn = HDINDENT + 2; }
     else
 #endif
         { leftMenuColumn    = SDINDENT + 2; }
 #ifdef CMS_OSD_RIGHT_ALIGNED_VALUES
-#if defined(USE_HDZERO_OSD)
+#if defined(USE_HDZERO_OSD) || defined(USE_MSP_DISPLAYPORT)
     if ((vcdProfile()->video_system == VIDEO_SYSTEM_HD) && (pCurrentDisplay->cols > 30))
         { rightMenuColumn   = pCurrentDisplay->cols - 2 - HDINDENT; }
     else

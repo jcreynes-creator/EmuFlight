@@ -73,6 +73,7 @@
 #include "flight/imu.h"
 #include "flight/mixer.h"
 #include "flight/rpm_filter.h"
+#include "io/displayport_msp.h"
 #include "flight/pid.h"
 #include "flight/servos.h"
 #include "flight/gps_rescue.h"
@@ -948,6 +949,14 @@ bool mspProcessOutCommand(uint8_t cmdMSP, sbuf_t *dst) {
         sbufWriteU16(dst, compassConfig()->mag_declination / 10);
         break;
 #endif
+#if defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT)
+    case MSP_OSD_CANVAS:
+        // Betaflight layout (cols, rows), then the OSD device setting
+        sbufWriteU8(dst, osdCanvasConfig()->canvasCols);
+        sbufWriteU8(dst, osdCanvasConfig()->canvasRows);
+        sbufWriteU8(dst, osdCanvasConfig()->displayPortDevice);
+        break;
+#endif
 #ifdef USE_DSHOT_TELEMETRY
     case MSP_MOTOR_TELEMETRY: {
         // Betaflight layout. invalid is in 1/100 %, over the frames since the previous request.
@@ -1773,6 +1782,28 @@ mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, uint8_t cmdMSP, sbuf_t 
         gpsRescueConfigMutable()->yawP = sbufReadU16(src);
         break;
 #endif
+#endif
+#if defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT)
+    case MSP_SET_OSD_CANVAS: {
+        if (sbufBytesRemaining(src) < 2) {
+            return MSP_RESULT_ERROR;
+        }
+        osdCanvasConfigMutable()->canvasCols = constrain(sbufReadU8(src), OSD_CANVAS_COLS_MIN, OSD_CANVAS_COLS_MAX);
+        osdCanvasConfigMutable()->canvasRows = constrain(sbufReadU8(src), OSD_CANVAS_ROWS_MIN, OSD_CANVAS_ROWS_MAX);
+        if (sbufBytesRemaining(src) >= 1) {
+            // from the configurator: store only, it saves and reboots itself
+            osdCanvasConfigMutable()->displayPortDevice = MIN(sbufReadU8(src), OSD_DISPLAYPORT_DEVICE_MSP);
+        } else if ((vcdProfile()->video_system != VIDEO_SYSTEM_HD || osdCanvasConfig()->displayPortDevice != OSD_DISPLAYPORT_DEVICE_MSP)
+                   && !ARMING_FLAG(ARMED)) {
+            // HD goggles announced their grid (as in Betaflight): switch to HD over MSP DisplayPort,
+            // and save and reboot, or the pilot would not see the change
+            vcdProfileMutable()->video_system = VIDEO_SYSTEM_HD;
+            osdCanvasConfigMutable()->displayPortDevice = OSD_DISPLAYPORT_DEVICE_MSP;
+            writeEEPROM();
+            systemReset();
+        }
+        break;
+    }
 #endif
 #ifdef USE_DSHOT_TELEMETRY
     case MSP_SET_RPM_FILTER_CONFIG:
