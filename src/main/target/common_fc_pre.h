@@ -84,6 +84,10 @@
 // DShot and SPI DMA buffers must stay in AXI SRAM where DMA controllers can reach them
 #define USE_DMA_RAM
 #define USE_DSHOT
+// Bidirectional DShot (eRPM telemetry on the motor line) and the RPM notch filter it feeds.
+// Both stay idle at run time until dshot_bidir is ON.
+#define USE_DSHOT_TELEMETRY
+#define USE_RPM_FILTER
 #define USE_GYRO_DATA_ANALYSE
 #define USE_ADC_INTERNAL
 #define USE_TIMER_UP_CONFIG

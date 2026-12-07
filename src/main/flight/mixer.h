@@ -102,6 +102,9 @@ typedef struct motorConfig_s {
     uint16_t maxthrottle;                   // This is the maximum value for the ESCs at full power this value can be increased up to 2000
     uint16_t mincommand;                    // This is the value for the ESCs when they are not armed. In some cases, this value must be lowered down to 900 for some specific ESCs
     uint8_t motorPoleCount;                // Magnetic poles in the motors for calculating actual RPM from eRPM provided by ESC telemetry
+    // Bidirectional DShot (eRPM telemetry on the motor line). Appended in the struct's former tail
+    // padding byte, which earlier firmware stored as 0, so existing configs load it as OFF.
+    uint8_t useDshotTelemetry;
 } motorConfig_t;
 
 PG_DECLARE(motorConfig_t, motorConfig);

@@ -78,6 +78,8 @@ PG_RESET_TEMPLATE(mixerConfig_t, mixerConfig,
                  );
 
 PG_REGISTER_WITH_RESET_FN(motorConfig_t, motorConfig, PG_MOTOR_CONFIG, 2);
+// useDshotTelemetry must sit in the former tail padding so that configs saved before it load unchanged
+STATIC_ASSERT(sizeof(motorConfig_t) == offsetof(motorConfig_t, motorPoleCount) + 2, motorConfig_useDshotTelemetry_in_padding);
 
 void pgResetFn_motorConfig(motorConfig_t *motorConfig) {
 #ifdef BRUSHED_MOTORS
@@ -526,6 +528,12 @@ void mixerResetDisarmedMotors(void) {
 
 void writeMotors(void) {
     if (pwmAreMotorsEnabled()) {
+#ifdef USE_DSHOT_TELEMETRY
+        // returns at once when bidirectional DShot is off
+        if (!pwmStartDshotMotorUpdate(motorCount)) {
+            return;
+        }
+#endif
         for (int i = 0; i < motorCount; i++) {
             pwmWriteMotor(i, motor[i]);
         }

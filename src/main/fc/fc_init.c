@@ -158,6 +158,7 @@
 #include "flight/mixer.h"
 #include "flight/pid.h"
 #include "flight/servos.h"
+#include "flight/rpm_filter.h"
 
 #include "io/rcdevice_cam.h"
 
@@ -379,6 +380,9 @@ void init(void) {
     /* Motors needs to be initialized soon as posible because hardware initialization
      * may send spurious pulses to esc's causing their early initialization. Also ppm
      * receiver may share timer with motors so motors MUST be initialized here. */
+#ifdef USE_DSHOT_TELEMETRY
+    pwmSetDshotTelemetry(motorConfig()->useDshotTelemetry);
+#endif
     motorDevInit(&motorConfig()->dev, idlePulse, getMotorCount());
     systemState |= SYSTEM_STATE_MOTORS_READY;
     if (0) {}
@@ -509,6 +513,10 @@ void init(void) {
     // so we are ready to call validateAndFixGyroConfig(), pidInit(), and setAccelerationFilter()
     validateAndFixGyroConfig();
     pidInit(currentPidProfile);
+#ifdef USE_RPM_FILTER
+    // after motorDevInit(): the filter only runs when bidirectional DShot is active
+    rpmFilterInit(rpmFilterConfig(), gyro.targetLooptime, gyro.targetLooptime * pidConfig()->pid_process_denom);
+#endif
     if (sensors(SENSOR_ACC)) {
         accInitFilters();
     }

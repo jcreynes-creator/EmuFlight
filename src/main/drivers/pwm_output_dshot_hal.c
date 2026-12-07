@@ -26,7 +26,10 @@
 
 #ifdef USE_DSHOT
 
+#include "build/debug.h"
+#include "common/time.h"
 #include "drivers/io.h"
+#include "drivers/io_impl.h"
 #include "timer.h"
 #include "pwm_output.h"
 #include "drivers/nvic.h"
@@ -64,6 +67,116 @@ static const dmaChannelSpec_t *timerUpDmaSpec(const timerHardware_t *timerHardwa
         return NULL;
     }
     return dmaGetChannelSpecByPeripheral(DMA_PERIPH_TIMUP, timNumber - 1, timerUpConfig(timNumber - 1)->dmaopt);
+}
+#endif
+
+#ifdef USE_DSHOT_TELEMETRY
+// time the first line switched to input in this cycle; 0 when every line is an output
+static FAST_RAM_ZERO_INIT volatile timeUs_t inputStampUs; // set in the DMA interrupt
+
+static void dshotEnableChannels(uint8_t motorCount) {
+    for (int i = 0; i < motorCount; i++) {
+        motorDmaOutput_t *const motor = &dmaMotors[i];
+        if (!motor->configured) {
+            continue;
+        }
+        if (motor->timerHardware->output & TIMER_OUTPUT_N_CHANNEL) {
+            LL_EX_TIM_CC_EnableNChannel(motor->timerHardware->tim, motor->llChannel);
+        } else {
+            LL_TIM_CC_EnableChannel(motor->timerHardware->tim, motor->llChannel);
+        }
+    }
+}
+
+static FAST_CODE void pwmDshotSetDirectionOutput(motorDmaOutput_t *const motor) {
+    TIM_TypeDef *timer = motor->timerHardware->tim;
+    LL_EX_DMA_DeInit(motor->dmaRef);
+    motor->isInput = false;
+    LL_TIM_OC_DisablePreload(timer, motor->llChannel);
+    LL_TIM_OC_Init(timer, motor->llChannel, &motor->ocInitStruct);
+    LL_TIM_OC_EnablePreload(timer, motor->llChannel);
+    motor->dmaInitStruct.Direction = LL_DMA_DIRECTION_MEMORY_TO_PERIPH;
+    LL_EX_DMA_Init(motor->dmaRef, &motor->dmaInitStruct);
+    LL_EX_DMA_EnableIT_TC(motor->dmaRef);
+}
+
+static FAST_CODE void pwmDshotSetDirectionInput(motorDmaOutput_t *const motor) {
+    const timerHardware_t *const timerHardware = motor->timerHardware;
+    TIM_TypeDef *timer = timerHardware->tim;
+    LL_EX_DMA_DeInit(motor->dmaRef);
+    motor->isInput = true;
+    if (!inputStampUs) {
+        inputStampUs = micros();
+    }
+    LL_TIM_EnableARRPreload(timer); // only update the period once all channels are done
+    timer->ARR = 0xffffffff;
+#ifdef STM32H7
+    // hold the line as a GPIO output while the channel is reconfigured, to avoid a glitch
+    GPIO_TypeDef *const gpio = motor->gpio;
+    const uint32_t pin = motor->gpioPin;
+    LL_GPIO_SetPinMode(gpio, pin, LL_GPIO_MODE_OUTPUT);
+    LL_GPIO_SetPinSpeed(gpio, pin, LL_GPIO_SPEED_FREQ_LOW);
+    LL_GPIO_SetPinPull(gpio, pin, LL_GPIO_PULL_NO);
+    LL_GPIO_SetPinOutputType(gpio, pin, LL_GPIO_OUTPUT_PUSHPULL);
+#endif
+    LL_TIM_IC_Init(timer, motor->llChannel, &motor->icInitStruct);
+#ifdef STM32H7
+    LL_GPIO_SetPinMode(gpio, pin, LL_GPIO_MODE_ALTERNATE);
+    if (pin & 0xFF) {
+        LL_GPIO_SetAFPin_0_7(gpio, pin, timerHardware->alternateFunction);
+    } else {
+        LL_GPIO_SetAFPin_8_15(gpio, pin, timerHardware->alternateFunction);
+    }
+#endif
+    motor->dmaInitStruct.Direction = LL_DMA_DIRECTION_PERIPH_TO_MEMORY;
+    LL_EX_DMA_Init(motor->dmaRef, &motor->dmaInitStruct);
+}
+
+FAST_CODE_NOINLINE bool pwmStartDshotMotorUpdate(uint8_t motorCount) {
+    if (!useDshotTelemetry) {
+        return true;
+    }
+    if (inputStampUs) {
+        // every ESC must have finished answering before its line is driven again
+        const timeDelta_t usSinceInput = cmpTimeUs(micros(), inputStampUs);
+        for (int i = 0; i < motorCount; i++) {
+            if (usSinceInput >= 0 && usSinceInput < dmaMotors[i].dshotTelemetryDeadtimeUs) {
+                return false;
+            }
+        }
+    }
+    for (int i = 0; i < motorCount; i++) {
+        motorDmaOutput_t *const motor = &dmaMotors[i];
+        if (!motor->configured) {
+            continue;
+        }
+        if (motor->isInput) {
+            const uint32_t edges = GCR_TELEMETRY_INPUT_LEN - LL_EX_DMA_GetDataLength(motor->dmaRef);
+            LL_EX_TIM_DisableIT(motor->timerHardware->tim, motor->timerDmaSource);
+            if (edges > MIN_GCR_EDGES) {
+#ifdef STM32H7
+                // the DMA wrote behind the D-cache (the DMA RAM region is write-through, so nothing is lost)
+                SCB_InvalidateDCache_by_Addr((uint32_t *)motor->dmaBuffer, sizeof(motor->dmaBuffer));
+#endif
+                dshotTelemetryMotorState_t *const state = &dshotTelemetryState.motorState[i];
+                state->readCount++;
+                const uint32_t value = decodeDshotTelemetryPacket(motor->dmaBuffer, edges);
+                if (value != 0xffff) {
+                    state->telemetryValue = value;
+                    state->telemetryActive = true;
+                    if (i < 4) {
+                        DEBUG_SET(DEBUG_DSHOT_RPM_TELEMETRY, i, value);
+                    }
+                } else {
+                    state->invalidCount++;
+                }
+            }
+        }
+        pwmDshotSetDirectionOutput(motor);
+    }
+    inputStampUs = 0;
+    dshotEnableChannels(motorCount);
+    return true;
 }
 #endif
 
@@ -126,6 +239,13 @@ FAST_CODE void pwmCompleteDshotMotorUpdate(uint8_t motorCount) {
         } else
 #endif
         {
+#ifdef USE_DSHOT_TELEMETRY
+            if (useDshotTelemetry) {
+                // the input phase stretched the period to capture the answer
+                LL_TIM_DisableARRPreload(dmaMotorTimers[i].timer);
+                dmaMotorTimers[i].timer->ARR = dmaMotorTimers[i].outputPeriod;
+            }
+#endif
             /* Reset timer counter */
             LL_TIM_SetCounter(dmaMotorTimers[i].timer, 0);
             /* Enable channel DMA requests */
@@ -138,6 +258,13 @@ FAST_CODE void pwmCompleteDshotMotorUpdate(uint8_t motorCount) {
 FAST_CODE static void motor_DMA_IRQHandler(dmaChannelDescriptor_t* descriptor) {
     if (DMA_GET_FLAG_STATUS(descriptor, DMA_IT_TCIF)) {
         motorDmaOutput_t * const motor = &dmaMotors[descriptor->userParam];
+#ifdef USE_DSHOT_TELEMETRY
+        if (motor->isInput) {
+            // the capture buffer is full; pwmStartDshotMotorUpdate() reads it
+            DMA_CLEAR_FLAG(descriptor, DMA_IT_TCIF);
+            return;
+        }
+#endif
 #ifdef USE_DSHOT_DMAR
         if (useBurstDshot) {
             LL_EX_DMA_DisableStream(motor->timer->dmaBurstRef);
@@ -147,6 +274,15 @@ FAST_CODE static void motor_DMA_IRQHandler(dmaChannelDescriptor_t* descriptor) {
         {
             LL_EX_DMA_DisableStream(motor->dmaRef);
             LL_EX_TIM_DisableIT(motor->timerHardware->tim, motor->timerDmaSource);
+#ifdef USE_DSHOT_TELEMETRY
+            if (useDshotTelemetry) {
+                // frame sent: capture the ESC answer on the same line
+                pwmDshotSetDirectionInput(motor);
+                LL_EX_DMA_SetDataLength(motor->dmaRef, GCR_TELEMETRY_INPUT_LEN);
+                LL_EX_DMA_EnableStream(motor->dmaRef);
+                LL_EX_TIM_EnableIT(motor->timerHardware->tim, motor->timerDmaSource);
+            }
+#endif
         }
         DMA_CLEAR_FLAG(descriptor, DMA_IT_TCIF);
     }
@@ -218,11 +354,29 @@ bool pwmDshotMotorHardwareConfig(const timerHardware_t *timerHardware, uint8_t m
     // not just the first -- dmaMotorTimerCount only advances when a different, new
     // timer is registered in between (see getTimerIndex above).
     const bool configureTimer = (timerIndex == dmaMotorTimerCount - 1);
+    uint8_t pupMode = GPIO_PULLDOWN;
+#ifdef USE_DSHOT_TELEMETRY
+    if (useDshotTelemetry) {
+        // bidirectional DShot is inverted: the line idles high and the ESC answers by pulling it low
+        output ^= TIMER_OUTPUT_INVERTED;
+        pupMode = (output & TIMER_OUTPUT_INVERTED) ? GPIO_PULLUP : GPIO_PULLDOWN;
+#ifdef STM32H7
+        // level used while the pin is briefly a GPIO output during the switch to input
+        if (output & TIMER_OUTPUT_INVERTED) {
+            IOHi(motorIO);
+        } else {
+            IOLo(motorIO);
+        }
+#endif
+    }
+    motor->gpio = IO_GPIO(motorIO);
+    motor->gpioPin = IO_Pin(motorIO);
+#endif
 #if defined(STM32H7)
     // H7 GPIO driver is significantly stronger than F4/F7; VERY_HIGH causes ringing on DShot lines
-    IOConfigGPIOAF(motorIO, IO_CONFIG(GPIO_MODE_AF_PP, GPIO_SPEED_FREQ_LOW, GPIO_PULLDOWN), timerHardware->alternateFunction);
+    IOConfigGPIOAF(motorIO, IO_CONFIG(GPIO_MODE_AF_PP, GPIO_SPEED_FREQ_LOW, pupMode), timerHardware->alternateFunction);
 #else
-    IOConfigGPIOAF(motorIO, IO_CONFIG(GPIO_MODE_AF_PP, GPIO_SPEED_FREQ_VERY_HIGH, GPIO_PULLDOWN), timerHardware->alternateFunction);
+    IOConfigGPIOAF(motorIO, IO_CONFIG(GPIO_MODE_AF_PP, GPIO_SPEED_FREQ_VERY_HIGH, pupMode), timerHardware->alternateFunction);
 #endif
     if (configureTimer) {
         LL_TIM_InitTypeDef init;
@@ -266,6 +420,14 @@ bool pwmDshotMotorHardwareConfig(const timerHardware_t *timerHardware, uint8_t m
     LL_TIM_OC_Init(timer, channel, &oc_init);
     LL_TIM_OC_EnablePreload(timer, channel);
     LL_TIM_OC_DisableFast(timer, channel);
+#ifdef USE_DSHOT_TELEMETRY
+    motor->llChannel = channel;
+    motor->ocInitStruct = oc_init;
+    LL_TIM_IC_StructInit(&motor->icInitStruct);
+    motor->icInitStruct.ICPolarity = LL_TIM_IC_POLARITY_BOTHEDGE;
+    motor->icInitStruct.ICPrescaler = LL_TIM_ICPSC_DIV1;
+    motor->icInitStruct.ICFilter = 2;
+#endif
     if (output & TIMER_OUTPUT_N_CHANNEL) {
         LL_EX_TIM_CC_EnableNChannel(timer, channel);
     } else {
@@ -329,6 +491,17 @@ bool pwmDshotMotorHardwareConfig(const timerHardware_t *timerHardware, uint8_t m
     dma_init.Priority = LL_DMA_PRIORITY_HIGH;
     LL_EX_DMA_Init(dmaRef, &dma_init);
     LL_EX_DMA_EnableIT_TC(dmaRef);
+#ifdef USE_DSHOT_TELEMETRY
+    motor->dmaInitStruct = dma_init;
+    motor->isInput = false;
+    // frame length + time for the ESC to switch the line and answer
+    motor->dshotTelemetryDeadtimeUs = DSHOT_TELEMETRY_DEADTIME_US + 1000000 * (16 * MOTOR_BITLENGTH) / getDshotHz(pwmProtocolType);
+    motor->timer->outputPeriod = MOTOR_BITLENGTH - 1;
+    if (useDshotTelemetry) {
+        // hold the line low until the first frame, so the ESC does not see a high line at boot (bootloader entry)
+        *timerChCCR(timerHardware) = 0xffff;
+    }
+#endif
     motor->configured = true;
     return true;
 }

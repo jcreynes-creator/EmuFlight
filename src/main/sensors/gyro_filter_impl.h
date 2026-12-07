@@ -35,6 +35,12 @@ static FAST_CODE void GYRO_FILTER_FUNCTION_NAME(gyroSensor_t *gyroSensor) {
         // DEBUG_GYRO_SCALED records the unfiltered, scaled gyro output
         GYRO_FILTER_DEBUG_SET(DEBUG_GYRO_SCALED, axis, lrintf(gyroADCf));
 
+#ifdef USE_RPM_FILTER
+        // motor noise first, as in Betaflight: the filters below then see a cleaner signal
+        if (rpmFilterActive) {
+            gyroADCf = rpmFilterApply(&gyroSensor->rpmFilterBank, axis, gyroADCf);
+        }
+#endif
 #ifndef USE_GYRO_IMUF9001
         gyroADCf = kalman_update(gyroADCf, axis);
 #endif

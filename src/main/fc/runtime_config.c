@@ -53,6 +53,7 @@ const char *armingDisableFlagNames[] = {
     "MSP",
     "PARALYZE",
     "GPS",
+    "RPMFILTER",
     "ARMSWITCH"
 };
 

@@ -121,6 +121,20 @@ typedef enum {
 #define DSHOT_DMA_BUFFER_SIZE   18 /* resolution + frame reset (2us) */
 #define PROSHOT_DMA_BUFFER_SIZE 6  /* resolution + frame reset (2us) */
 
+#ifdef USE_DSHOT_TELEMETRY
+// Bidirectional DShot: after each frame the ESC answers on the same wire with a 21-bit GCR
+// frame carrying its eRPM. The timer channel captures both edges into the motor DMA buffer.
+#define MIN_GCR_EDGES                 7
+#define MAX_GCR_EDGES                 22
+#define GCR_TELEMETRY_INPUT_LEN       MAX_GCR_EDGES
+#define DSHOT_TELEMETRY_DEADTIME_US   (30 + 5) // 30 to switch lines and 5 to switch lines back
+// The buffer receives DMA writes, so on H7 it is invalidated in the D-cache before it is read.
+// 24 words = 96 bytes = 3 whole cache lines, so the invalidation never touches a neighbour field.
+#define DSHOT_DMA_BUFFER_ALLOC_SIZE   24
+#else
+#define DSHOT_DMA_BUFFER_ALLOC_SIZE   DSHOT_DMA_BUFFER_SIZE
+#endif
+
 typedef struct {
     TIM_TypeDef *timer;
 #if defined(USE_DSHOT) && defined(USE_DSHOT_DMAR)
@@ -129,6 +143,9 @@ typedef struct {
     uint32_t dmaBurstBuffer[DSHOT_DMA_BUFFER_SIZE * 4] __attribute__((aligned(32)));
 #endif
     uint16_t timerDmaSources;
+#ifdef USE_DSHOT_TELEMETRY
+    uint32_t outputPeriod;
+#endif
 } motorDmaTimer_t;
 
 typedef struct {
@@ -146,8 +163,20 @@ typedef struct {
 #endif
     motorDmaTimer_t *timer;
     volatile bool requestTelemetry;
+#ifdef USE_DSHOT_TELEMETRY
+    volatile bool isInput;
+    uint16_t dshotTelemetryDeadtimeUs;
+#ifdef USE_FULL_LL_DRIVER
+    uint32_t llChannel;
+    GPIO_TypeDef *gpio;             // cached at init: the input switch runs in the DMA interrupt
+    uint32_t gpioPin;
+    LL_TIM_OC_InitTypeDef ocInitStruct;
+    LL_TIM_IC_InitTypeDef icInitStruct;
+    LL_DMA_InitTypeDef dmaInitStruct;
+#endif
+#endif
 #if defined(STM32F4) || defined(STM32F7) || defined(STM32H7) || defined(AT32F4)
-    uint32_t dmaBuffer[DSHOT_DMA_BUFFER_SIZE] __attribute__((aligned(32)));
+    uint32_t dmaBuffer[DSHOT_DMA_BUFFER_ALLOC_SIZE] __attribute__((aligned(32)));
 #else
     uint8_t dmaBuffer[DSHOT_DMA_BUFFER_SIZE];
 #endif
@@ -268,6 +297,33 @@ bool pwmDshotCommandIsQueued(void);
 bool pwmDshotCommandIsProcessing(void);
 uint8_t pwmGetDshotCommand(uint8_t index);
 bool pwmDshotCommandOutputIsEnabled(uint8_t motorCount);
+
+#ifdef USE_DSHOT_TELEMETRY
+typedef struct dshotTelemetryMotorState_s {
+    uint16_t telemetryValue;        // last valid eRPM / 100
+    bool telemetryActive;           // a valid frame has been received since boot
+    uint32_t readCount;             // frames with enough edges to decode
+    uint32_t invalidCount;          // frames that failed the GCR or checksum check
+} dshotTelemetryMotorState_t;
+
+typedef struct dshotTelemetryState_s {
+    dshotTelemetryMotorState_t motorState[MAX_SUPPORTED_MOTORS];
+} dshotTelemetryState_t;
+
+extern bool useDshotTelemetry;
+extern dshotTelemetryState_t dshotTelemetryState;
+
+// Must run before motorDevInit(); the value is only used for DShot150/300/600.
+void pwmSetDshotTelemetry(bool enabled);
+bool pwmDshotTelemetryProtocolSupported(motorPwmProtocolTypes_e pwmProtocolType);
+// Reads the ESC answers and switches the lines back to output.
+// Returns false when the ESC may still be answering: the caller skips this motor update.
+bool pwmStartDshotMotorUpdate(uint8_t motorCount);
+uint16_t getDshotTelemetry(uint8_t index);
+bool isDshotMotorTelemetryActive(uint8_t index);
+bool isDshotTelemetryActive(uint8_t motorCount);
+uint32_t decodeDshotTelemetryPacket(const uint32_t buffer[], uint32_t count);
+#endif
 
 #endif
 

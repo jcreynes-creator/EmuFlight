@@ -69,6 +69,11 @@ static bool isDshot = false;
 #ifdef USE_DSHOT_DMAR
 FAST_RAM_ZERO_INIT bool useBurstDshot = false;
 #endif
+#ifdef USE_DSHOT_TELEMETRY
+FAST_RAM_ZERO_INIT bool useDshotTelemetry = false;
+static bool dshotTelemetryRequested = false;
+FAST_RAM_ZERO_INIT dshotTelemetryState_t dshotTelemetryState;
+#endif
 
 static void pwmOCConfig(TIM_TypeDef *tim, uint8_t channel, uint16_t value, uint8_t output) {
 #if defined(AT32F4)
@@ -278,8 +283,16 @@ void motorDevInit(const motorDevConfig_t *motorConfig, uint16_t idlePulse, uint8
         loadDmaBuffer = &loadDmaBufferDshot;
         pwmCompleteWrite = &pwmCompleteDshotMotorUpdate;
         isDshot = true;
+#ifdef USE_DSHOT_TELEMETRY
+        useDshotTelemetry = dshotTelemetryRequested && pwmDshotTelemetryProtocolSupported(motorConfig->motorPwmProtocol);
+#endif
 #ifdef USE_DSHOT_DMAR
-        if (motorConfig->useBurstDshot) {
+        // Burst mode shares one DMA stream per timer, which cannot capture each line's answer.
+        if (motorConfig->useBurstDshot
+#ifdef USE_DSHOT_TELEMETRY
+            && !useDshotTelemetry
+#endif
+           ) {
             useBurstDshot = true;
         }
 #endif
@@ -428,6 +441,10 @@ void pwmWriteDshotCommand(uint8_t index, uint8_t motorCount, uint8_t command, bo
         delayMicroseconds(DSHOT_INITIAL_DELAY_US - DSHOT_COMMAND_DELAY_US);
         for (; repeats; repeats--) {
             delayMicroseconds(DSHOT_COMMAND_DELAY_US);
+#ifdef USE_DSHOT_TELEMETRY
+            // switch the lines back from telemetry input before writing (the 1ms delay above covers the deadtime)
+            pwmStartDshotMotorUpdate(motorCount);
+#endif
             for (uint8_t i = 0; i < motorCount; i++) {
                 if ((i == index) || (index == ALL_MOTORS)) {
                     motorDmaOutput_t *const motor = getMotorDmaOutput(i);
@@ -496,11 +513,111 @@ FAST_CODE uint16_t prepareDshotPacket(motorDmaOutput_t *const motor) {
         csum ^=  csum_data;   // xor data by nibbles
         csum_data >>= 4;
     }
+#ifdef USE_DSHOT_TELEMETRY
+    // an inverted checksum tells the ESC to answer with its eRPM
+    if (useDshotTelemetry) {
+        csum = ~csum;
+    }
+#endif
     csum &= 0xf;
     // append checksum
     packet = (packet << 4) | csum;
     return packet;
 }
+
+#ifdef USE_DSHOT_TELEMETRY
+void pwmSetDshotTelemetry(bool enabled) {
+    dshotTelemetryRequested = enabled;
+}
+
+bool pwmDshotTelemetryProtocolSupported(motorPwmProtocolTypes_e pwmProtocolType) {
+    // the answer window and the GCR bit timing are only verified for these rates
+    switch (pwmProtocolType) {
+    case PWM_TYPE_DSHOT150:
+    case PWM_TYPE_DSHOT300:
+    case PWM_TYPE_DSHOT600:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Decodes the edge timestamps captured from one ESC answer.
+// The timer runs at 20 ticks per DShot bit and the answer runs at 5/4 of the DShot bit rate,
+// so one GCR bit lasts 16 ticks. Returns eRPM / 100, 0 for a stopped motor, 0xffff when invalid.
+uint32_t decodeDshotTelemetryPacket(const uint32_t buffer[], uint32_t count) {
+    uint32_t value = 0;
+    uint32_t oldValue = buffer[0];
+    int bits = 0;
+    int len;
+    for (uint32_t i = 1; i <= count; i++) {
+        if (i < count) {
+            int diff = buffer[i] - oldValue;
+            if (bits >= 21) {
+                break;
+            }
+            len = (diff + 8) / 16;
+        } else {
+            len = 21 - bits;
+        }
+        if (len <= 0 || len > 21) {
+            // glitch shorter than half a GCR bit, or a gap longer than a frame
+            return 0xffff;
+        }
+        value <<= len;
+        value |= 1 << (len - 1);
+        oldValue = buffer[i];
+        bits += len;
+    }
+    if (bits != 21) {
+        return 0xffff;
+    }
+    static const uint32_t decode[32] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 10, 11, 0, 13, 14, 15,
+        0, 0, 2, 3, 0, 5, 6, 7, 0, 0, 8, 1, 0, 4, 12, 0
+    };
+    uint32_t decodedValue = decode[value & 0x1f];
+    decodedValue |= decode[(value >> 5) & 0x1f] << 4;
+    decodedValue |= decode[(value >> 10) & 0x1f] << 8;
+    decodedValue |= decode[(value >> 15) & 0x1f] << 12;
+    uint32_t csum = decodedValue;
+    csum = csum ^ (csum >> 8); // xor bytes
+    csum = csum ^ (csum >> 4); // xor nibbles
+    if ((csum & 0xf) != 0xf) {
+        return 0xffff;
+    }
+    decodedValue >>= 4;
+    if (decodedValue == 0x0fff) {
+        return 0;
+    }
+    // 3-bit exponent, 9-bit mantissa: period in microseconds
+    decodedValue = (decodedValue & 0x000001ff) << ((decodedValue & 0xfffffe00) >> 9);
+    if (!decodedValue) {
+        return 0xffff;
+    }
+    return (1000000 * 60 / 100 + decodedValue / 2) / decodedValue;
+}
+
+uint16_t getDshotTelemetry(uint8_t index) {
+    return dshotTelemetryState.motorState[index].telemetryValue;
+}
+
+bool isDshotMotorTelemetryActive(uint8_t index) {
+    return dshotTelemetryState.motorState[index].telemetryActive;
+}
+
+bool isDshotTelemetryActive(uint8_t motorCount) {
+    if (!useDshotTelemetry || motorCount == 0) {
+        return false;
+    }
+    for (unsigned i = 0; i < motorCount; i++) {
+        if (!isDshotMotorTelemetryActive(i)) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
 #endif
 
 #ifdef USE_SERVOS

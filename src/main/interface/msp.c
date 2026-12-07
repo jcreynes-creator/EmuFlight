@@ -72,6 +72,7 @@
 #include "flight/failsafe.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
+#include "flight/rpm_filter.h"
 #include "flight/pid.h"
 #include "flight/servos.h"
 #include "flight/gps_rescue.h"
@@ -947,6 +948,58 @@ bool mspProcessOutCommand(uint8_t cmdMSP, sbuf_t *dst) {
         sbufWriteU16(dst, compassConfig()->mag_declination / 10);
         break;
 #endif
+#ifdef USE_DSHOT_TELEMETRY
+    case MSP_MOTOR_TELEMETRY: {
+        // Betaflight layout. invalid is in 1/100 %, over the frames since the previous request.
+        static uint32_t lastReadCount[MAX_SUPPORTED_MOTORS];
+        static uint32_t lastInvalidCount[MAX_SUPPORTED_MOTORS];
+        const uint8_t count = MIN(getMotorCount(), MAX_SUPPORTED_MOTORS);
+        const unsigned poles = MAX(motorConfig()->motorPoleCount, 2);
+        sbufWriteU8(dst, count);
+        for (unsigned i = 0; i < count; i++) {
+            uint32_t rpm = 0;
+            uint16_t invalidPct = 10000;
+            if (useDshotTelemetry && isDshotMotorTelemetryActive(i)) {
+                const dshotTelemetryMotorState_t *state = &dshotTelemetryState.motorState[i];
+                rpm = (uint32_t)getDshotTelemetry(i) * 100 * 2 / poles;
+                const uint32_t reads = state->readCount - lastReadCount[i];
+                const uint32_t invalids = state->invalidCount - lastInvalidCount[i];
+                invalidPct = reads ? (uint16_t)MIN(invalids * 10000U / reads, 10000U) : 0;
+                lastReadCount[i] = state->readCount;
+                lastInvalidCount[i] = state->invalidCount;
+            }
+            sbufWriteU32(dst, rpm);
+            sbufWriteU16(dst, invalidPct);
+            sbufWriteU8(dst, 0);   // ESC temperature (needs ESC serial telemetry)
+            sbufWriteU16(dst, 0);  // ESC voltage
+            sbufWriteU16(dst, 0);  // ESC current
+            sbufWriteU16(dst, 0);  // ESC consumption
+        }
+        break;
+    }
+    case MSP_RPM_FILTER_CONFIG:
+        sbufWriteU8(dst, motorConfig()->useDshotTelemetry);
+        sbufWriteU8(dst, motorConfig()->motorPoleCount);
+#ifdef USE_RPM_FILTER
+        sbufWriteU8(dst, rpmFilterConfig()->gyro_rpm_notch_harmonics);
+        sbufWriteU8(dst, rpmFilterConfig()->gyro_rpm_notch_min);
+        sbufWriteU16(dst, rpmFilterConfig()->gyro_rpm_notch_q);
+        sbufWriteU16(dst, rpmFilterConfig()->rpm_notch_lpf);
+#else
+        sbufWriteU8(dst, 0);
+        sbufWriteU8(dst, 0);
+        sbufWriteU16(dst, 0);
+        sbufWriteU16(dst, 0);
+#endif
+        // runtime state, read-only: bidirectional DShot running, RPM filter running
+        sbufWriteU8(dst, useDshotTelemetry);
+#ifdef USE_RPM_FILTER
+        sbufWriteU8(dst, isRpmFilterEnabled());
+#else
+        sbufWriteU8(dst, 0);
+#endif
+        break;
+#endif
 #if defined(USE_ESC_SENSOR)
     case MSP_ESC_SENSOR_DATA:
         if (feature(FEATURE_ESC_SENSOR)) {
@@ -1720,6 +1773,30 @@ mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, uint8_t cmdMSP, sbuf_t 
         gpsRescueConfigMutable()->yawP = sbufReadU16(src);
         break;
 #endif
+#endif
+#ifdef USE_DSHOT_TELEMETRY
+    case MSP_SET_RPM_FILTER_CONFIG:
+        // applied at the next boot, like the other motor settings
+        motorConfigMutable()->useDshotTelemetry = sbufReadU8(src) ? 1 : 0;
+        motorConfigMutable()->motorPoleCount = constrain(sbufReadU8(src), 4, UINT8_MAX);
+        if (sbufBytesRemaining(src) >= 6) {
+            const uint8_t harmonics = sbufReadU8(src);
+            const uint8_t minHz = sbufReadU8(src);
+            const uint16_t q = sbufReadU16(src);
+            const uint16_t lpf = sbufReadU16(src);
+#ifdef USE_RPM_FILTER
+            rpmFilterConfigMutable()->gyro_rpm_notch_harmonics = MIN(harmonics, RPM_FILTER_MAX_HARMONICS);
+            rpmFilterConfigMutable()->gyro_rpm_notch_min = constrain(minHz, 50, 200);
+            rpmFilterConfigMutable()->gyro_rpm_notch_q = constrain(q, 250, 3000);
+            rpmFilterConfigMutable()->rpm_notch_lpf = constrain(lpf, 100, 500);
+#else
+            UNUSED(harmonics);
+            UNUSED(minHz);
+            UNUSED(q);
+            UNUSED(lpf);
+#endif
+        }
+        break;
 #endif
 #ifdef USE_MAG
     case MSP_SET_COMPASS_CONFIG:
