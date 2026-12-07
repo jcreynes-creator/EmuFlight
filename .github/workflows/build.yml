@@ -145,6 +145,8 @@ jobs:
   releases:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
+    permissions:
+      contents: write   # create the release and upload the .hex assets
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 10
@@ -260,14 +262,16 @@ jobs:
         uses: ncipollo/release-action@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          draft: true
+          # upstream keeps a draft to review; a fork publishes at once so the configurator can list it
+          draft: ${{ github.repository == 'emuflight/EmuFlight' }}
           prerelease: true
           allowUpdates: true
           # tag: use the build Number, but we MUST manually change to version so that it creates a version-tag on release
-          tag: ${{ needs.build.outputs.version }}
+          # a fork attaches the release to the pushed tag instead
+          tag: ${{ github.repository == 'emuflight/EmuFlight' && needs.build.outputs.version || github.ref_name }}
           artifacts: obj/*.hex
           artifactContentType: raw
-          name:  DRAFT / EmuFlight ${{ needs.build.outputs.version }} / GitHub Build ${{ github.run_number }}
+          name:  ${{ github.repository == 'emuflight/EmuFlight' && 'DRAFT / ' || '' }}EmuFlight ${{ needs.build.outputs.version }} / GitHub Build ${{ github.run_number }}
           body: |
             ## EmuFlight ${{ needs.build.outputs.version }}
             ### Build ${{ github.run_number }}
