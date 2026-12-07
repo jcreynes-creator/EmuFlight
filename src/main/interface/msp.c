@@ -670,8 +670,8 @@ bool mspCommonProcessOutCommand(uint8_t cmdMSP, sbuf_t *dst, mspPostProcessFnPtr
         osdFlags |= OSD_FLAGS_OSD_HARDWARE_MAX_7456;
 #endif
         sbufWriteU8(dst, osdFlags);
-#ifdef USE_MAX7456
-        // send video system (AUTO/PAL/NTSC)
+#if defined(USE_MAX7456) || (defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT))
+        // send video system (AUTO/PAL/NTSC/HD); HD also selects the MSP DisplayPort canvas
         sbufWriteU8(dst, vcdProfile()->video_system);
 #else
         sbufWriteU8(dst, 0);
@@ -2581,7 +2581,7 @@ mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, uint8_t cmdMSP, s
         const uint8_t addr = sbufReadU8(src);
         if ((int8_t)addr == -1) {
             /* Set general OSD settings */
-#ifdef USE_MAX7456
+#if defined(USE_MAX7456) || (defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT))
             vcdProfileMutable()->video_system = sbufReadU8(src);
 #else
             sbufReadU8(src); // Skip video system
