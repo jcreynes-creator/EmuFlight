@@ -144,6 +144,7 @@
 #define PG_POSITION_CONFIG 551
 #define PG_SERIAL_UART_CONFIG 552
 #define PG_RPM_FILTER_CONFIG 553
+#define PG_OSD_CANVAS_CONFIG 554
 
 // OSD configuration (subject to change)
 #define PG_OSD_FONT_CONFIG 2047

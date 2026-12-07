@@ -659,6 +659,17 @@ rpm_filter_unittest_DEFINES := \
 		USE_DSHOT \
 		USE_DSHOT_TELEMETRY
 
+# Real io/displayport_msp.c: MSP DisplayPort grid for HD goggles (DJI O3/O4 53x20 canvas).
+displayport_msp_canvas_unittest_SRC := \
+		$(USER_DIR)/io/displayport_msp.c \
+		$(USER_DIR)/drivers/display.c \
+		$(USER_DIR)/pg/pg.c
+
+displayport_msp_canvas_unittest_DEFINES := \
+		USE_MSP_DISPLAYPORT \
+		USE_OSD_OVER_MSP_DISPLAYPORT \
+		USE_CLI
+
 # Real common/time.c: RTC date conversion limits (2000-01-01 to 2099-12-31 UTC).
 time_unittest_SRC := \
 		$(USER_DIR)/common/time.c \

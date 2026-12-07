@@ -580,6 +580,16 @@ void init(void) {
 #if defined(USE_OSD)
     //The OSD need to be initialised after GYRO to avoid GYRO initialisation failure on some targets
     if (feature(FEATURE_OSD)) {
+#if defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT)
+        const uint8_t osdDevice = osdCanvasConfig()->displayPortDevice;
+        // digital goggles chosen explicitly: skip any analog OSD chip on the board
+        if (osdDevice == OSD_DISPLAYPORT_DEVICE_MSP) {
+            osdDisplayPort = displayPortMspInit();
+        }
+#else
+        const uint8_t osdDevice = 0;
+#endif
+        UNUSED(osdDevice);
 #if defined(USE_OSD_BEESIGN)
         // If there is a beesign for the OSD then use it
         if (!osdDisplayPort) {
@@ -597,8 +607,8 @@ void init(void) {
             osdDisplayPort = max7456DisplayPortInit(vcdProfile());
         }
 #endif
-#if defined(USE_CMS) && defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT) // OSD over MSP; not supported (yet)
-        if (!osdDisplayPort) {
+#if defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT)
+        if (!osdDisplayPort && osdDevice != OSD_DISPLAYPORT_DEVICE_MAX7456) {
             osdDisplayPort = displayPortMspInit();
         }
 #endif

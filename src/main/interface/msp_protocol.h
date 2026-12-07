@@ -65,7 +65,7 @@
 
 #define API_VERSION_MAJOR                   1  // increment when major changes are made
 #define API_VERSION_MINOR                   55 // increment after a release, to set the version for all changes to go into the following release (if no changes to MSP are made between the releases, this can be reverted before the release)
-#define API_VERSION_PATCH                   1  // increment once per backward-compatible MSP feature; reset to 0 on a minor bump
+#define API_VERSION_PATCH                   2  // increment once per backward-compatible MSP feature; reset to 0 on a minor bump
 
 #define API_VERSION_LENGTH                  3
 
@@ -237,6 +237,8 @@
 
 #define MSP_SET_TX_INFO                 186 // in message           Used to send runtime information from TX lua scripts to the firmware
 #define MSP_TX_INFO                     187 // out message          Used by TX lua scripts to read information from the firmware
+#define MSP_SET_OSD_CANVAS              188 // in message           Set osd canvas size COLSxROWS (Betaflight number). API 1.55.2
+#define MSP_OSD_CANVAS                  189 // out message          Get osd canvas size COLSxROWS (Betaflight number). API 1.55.2
 
 //
 // Multwii original MSP commands

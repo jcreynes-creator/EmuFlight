@@ -99,6 +99,7 @@
 #include "sensors/esc_sensor.h"
 #include "sensors/gyro.h"
 #include "flight/rpm_filter.h"
+#include "io/displayport_msp.h"
 #include "sensors/rangefinder.h"
 
 #include "telemetry/frsky_hub.h"
@@ -373,11 +374,16 @@ static const char * const lookupTableRescueSanityType[] = {
 };
 #endif
 
-#ifdef USE_MAX7456
+#if defined(USE_MAX7456) || defined(USE_MSP_DISPLAYPORT)
 static const char * const lookupTableVideoSystem[] = {
     "AUTO", "PAL", "NTSC", "HD"
 };
-#endif // USE_MAX7456
+#endif
+#if defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT)
+static const char * const lookupTableOsdDisplayPortDevice[] = {
+    "AUTO", "MAX7456", "MSP"
+};
+#endif
 
 #ifdef USE_RC_SMOOTHING_FILTER
 static const char * const lookupTableRcSmoothingType[] = {
@@ -484,9 +490,12 @@ const lookupTableEntry_t lookupTables[] = {
     LOOKUP_TABLE_ENTRY(lookupTableGyro),
 #endif
     LOOKUP_TABLE_ENTRY(lookupTableThrottleLimitType),
-#ifdef USE_MAX7456
+#if defined(USE_MAX7456) || defined(USE_MSP_DISPLAYPORT)
     LOOKUP_TABLE_ENTRY(lookupTableVideoSystem),
-#endif // USE_MAX7456
+#endif
+#if defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT)
+    LOOKUP_TABLE_ENTRY(lookupTableOsdDisplayPortDevice),
+#endif
 #ifdef USE_RC_SMOOTHING_FILTER
     LOOKUP_TABLE_ENTRY(lookupTableRcSmoothingType),
     LOOKUP_TABLE_ENTRY(lookupTableRcSmoothingDebug),
@@ -1202,7 +1211,7 @@ const clivalue_t valueTable[] = {
 #endif
 
 // PG_VCD_CONFIG
-#ifdef USE_MAX7456
+#if defined(USE_MAX7456) || defined(USE_MSP_DISPLAYPORT)
     { "vcd_video_system",           VAR_UINT8   | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_VIDEO_SYSTEM }, PG_VCD_CONFIG, offsetof(vcdProfile_t, video_system) },
     { "vcd_h_offset",               VAR_INT8    | MASTER_VALUE, .config.minmax = { -32, 31 }, PG_VCD_CONFIG, offsetof(vcdProfile_t, h_offset) },
     { "vcd_v_offset",               VAR_INT8    | MASTER_VALUE, .config.minmax = { -15, 16 }, PG_VCD_CONFIG, offsetof(vcdProfile_t, v_offset) },
@@ -1218,6 +1227,13 @@ const clivalue_t valueTable[] = {
 #ifdef USE_MSP_DISPLAYPORT
     { "displayport_msp_col_adjust", VAR_INT8    | MASTER_VALUE, .config.minmax = { -6, 0 }, PG_DISPLAY_PORT_MSP_CONFIG, offsetof(displayPortProfile_t, colAdjust) },
     { "displayport_msp_row_adjust", VAR_INT8    | MASTER_VALUE, .config.minmax = { -3, 0 }, PG_DISPLAY_PORT_MSP_CONFIG, offsetof(displayPortProfile_t, rowAdjust) },
+#endif
+
+// PG_OSD_CANVAS_CONFIG
+#if defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT)
+    { "osd_displayport_device",     VAR_UINT8   | MASTER_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_OSD_DISPLAYPORT_DEVICE }, PG_OSD_CANVAS_CONFIG, offsetof(osdCanvasConfig_t, displayPortDevice) },
+    { "osd_canvas_width",           VAR_UINT8   | MASTER_VALUE, .config.minmax = { OSD_CANVAS_COLS_MIN, OSD_CANVAS_COLS_MAX }, PG_OSD_CANVAS_CONFIG, offsetof(osdCanvasConfig_t, canvasCols) },
+    { "osd_canvas_height",          VAR_UINT8   | MASTER_VALUE, .config.minmax = { OSD_CANVAS_ROWS_MIN, OSD_CANVAS_ROWS_MAX }, PG_OSD_CANVAS_CONFIG, offsetof(osdCanvasConfig_t, canvasRows) },
 #endif
 
 // PG_DISPLAY_PORT_MSP_CONFIG
