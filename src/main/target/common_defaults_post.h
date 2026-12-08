@@ -35,6 +35,8 @@
 #define TARGET_BOARD_IDENTIFIER "SH74"
 #elif defined(STM32H723xx) || defined(STM32H725xx)
 #define TARGET_BOARD_IDENTIFIER "SH72"
+#elif defined(AT32F435)
+#define TARGET_BOARD_IDENTIFIER "A435"
 #endif
 #endif
 
