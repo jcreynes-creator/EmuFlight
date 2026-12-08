@@ -104,6 +104,7 @@
 
 #ifndef USE_GYRO_IMUF9001
 #include "common/kalman.h"
+#include "flight/rpm_filter.h"
 #endif
 
 #if ((FLASH_SIZE > 128) && (defined(USE_GYRO_SPI_ICM20601) || defined(USE_GYRO_SPI_ICM20689) || defined(USE_GYRO_SPI_MPU6500)))
@@ -199,6 +200,9 @@ typedef struct gyroSensor_s {
 #ifdef USE_SMITH_PREDICTOR
     smithPredictor_t smithPredictor[XYZ_AXIS_COUNT];
 #endif // USE_SMITH_PREDICTOR
+#ifdef USE_RPM_FILTER
+    rpmFilterBank_t rpmFilterBank;
+#endif
 } gyroSensor_t;
 
 STATIC_UNIT_TESTED FAST_RAM_ZERO_INIT gyroSensor_t gyroSensor1;

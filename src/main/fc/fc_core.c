@@ -88,6 +88,8 @@
 #include "flight/pid.h"
 #include "flight/servos.h"
 #include "flight/gps_rescue.h"
+#include "drivers/pwm_output.h"
+#include "flight/rpm_filter.h"
 
 
 // June 2013     V2.2-dev
@@ -242,6 +244,14 @@ void updateArmingStatus(void) {
         if (IS_RC_MODE_ACTIVE(BOXPARALYZE)) {
             setArmingDisabled(ARMING_DISABLED_PARALYZE);
         }
+#ifdef USE_RPM_FILTER
+        // without eRPM from every motor the notches would sit at the wrong frequencies
+        if (isRpmFilterEnabled() && !isDshotTelemetryActive(getMotorCount())) {
+            setArmingDisabled(ARMING_DISABLED_RPMFILTER);
+        } else {
+            unsetArmingDisabled(ARMING_DISABLED_RPMFILTER);
+        }
+#endif
         if (!isUsingSticksForArming()) {
             /* Ignore ARMING_DISABLED_CALIBRATING if we are going to calibrate gyro on first arm */
             bool ignoreGyro = armingConfig()->gyro_cal_on_first_arm
@@ -923,6 +933,9 @@ FAST_CODE void taskMainPidLoop(timeUs_t currentTimeUs) {
         }
         subTaskPidController(currentTimeUs);
         subTaskMotorUpdate(currentTimeUs);
+#ifdef USE_RPM_FILTER
+        rpmFilterUpdate();  // returns at once when the RPM filter is off
+#endif
         subTaskPidSubprocesses(currentTimeUs);
     }
     if (debugMode == DEBUG_CYCLETIME) {

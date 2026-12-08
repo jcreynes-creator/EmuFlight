@@ -47,7 +47,8 @@ PG_RESET_TEMPLATE(motorConfig_t, motorConfig,
     .minthrottle = 1150,
     .maxthrottle = 1850,
     .mincommand = 1000,
-    .motorPoleCount = 0
+    .motorPoleCount = 0,
+    .useDshotTelemetry = 0
 );
 }
 

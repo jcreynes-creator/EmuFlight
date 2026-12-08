@@ -65,7 +65,7 @@
 
 #define API_VERSION_MAJOR                   1  // increment when major changes are made
 #define API_VERSION_MINOR                   55 // increment after a release, to set the version for all changes to go into the following release (if no changes to MSP are made between the releases, this can be reverted before the release)
-#define API_VERSION_PATCH                   0  // increment once per backward-compatible MSP feature; reset to 0 on a minor bump
+#define API_VERSION_PATCH                   1  // increment once per backward-compatible MSP feature; reset to 0 on a minor bump
 
 #define API_VERSION_LENGTH                  3
 
@@ -284,6 +284,7 @@
 #define MSP_ESC_SENSOR_DATA      134    //out message         Extra ESC data from 32-Bit ESCs (Temperature, RPM)
 #define MSP_GPS_RESCUE           135    //out message         GPS Rescues's angle, initialAltitude, descentDistance, rescueGroundSpeed, sanityChecks and minSats
 #define MSP_GPS_RESCUE_PIDS      136    //out message         GPS Rescues's throttleP and velocity PIDS + yaw P
+#define MSP_MOTOR_TELEMETRY      139    //out message         Per-motor telemetry data (RPM, invalid packets, ...), Betaflight layout. API 1.55.1
 
 #define MSP_SET_RAW_RC           200    //in message          8 rc chan
 #define MSP_SET_RAW_GPS          201    //in message          fix, numsat, lat, lon, alt, speed
@@ -322,6 +323,8 @@
 
 #define MSP_SET_GPS_RESCUE       233  // GPS Rescues's angle, initialAltitude, descentDistance, rescueGroundSpeed, sanityChecks and minSats
 #define MSP_SET_GPS_RESCUE_PIDS  234    //in message          GPS Rescues's throttleP and velocity PIDS + yaw P
+#define MSP_RPM_FILTER_CONFIG    236    //out message         Bidirectional DShot and RPM filter settings. API 1.55.1
+#define MSP_SET_RPM_FILTER_CONFIG 237   //in message          Bidirectional DShot and RPM filter settings. API 1.55.1
 // #define MSP_BIND                 240    //in message          no param
 // #define MSP_ALARMS               242
 

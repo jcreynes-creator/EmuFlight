@@ -103,6 +103,7 @@ extern uint8_t __config_end;
 #include "flight/failsafe.h"
 #include "flight/imu.h"
 #include "flight/mixer.h"
+#include "flight/rpm_filter.h"
 #include "flight/pid.h"
 #include "flight/position.h"
 #include "flight/servos.h"
@@ -2935,6 +2936,29 @@ static void executeEscInfoCommand(uint8_t escIndex) {
 }
 #endif // USE_ESC_SENSOR && USE_ESC_SENSOR_INFO
 
+#ifdef USE_DSHOT_TELEMETRY
+static void cliDshotTelemetryInfo(char *cmdline) {
+    UNUSED(cmdline);
+    if (!useDshotTelemetry) {
+        cliPrintLine("Bidirectional DShot is off (set dshot_bidir = ON, DShot150/300/600 only)");
+        return;
+    }
+    const unsigned poles = MAX(motorConfig()->motorPoleCount, 2);
+    cliPrintLine("Motor      eRPM      RPM      Hz   Frames  Invalid");
+    cliPrintLine("=====   =======   ======   =====  =======  =======");
+    for (uint8_t i = 0; i < getMotorCount(); i++) {
+        const dshotTelemetryMotorState_t *state = &dshotTelemetryState.motorState[i];
+        const uint32_t erpm = state->telemetryValue * 100;
+        const uint32_t rpm = erpm * 2 / poles;
+        cliPrintLinef("%5d   %7d   %6d   %5d  %7d  %7d%s", i + 1, erpm, rpm, rpm / 60,
+                      state->readCount, state->invalidCount, state->telemetryActive ? "" : "  (no telemetry)");
+    }
+#ifdef USE_RPM_FILTER
+    cliPrintLinef("RPM filter: %s", isRpmFilterEnabled() ? "active" : "off");
+#endif
+}
+#endif
+
 static void cliDshotProg(char *cmdline) {
     if (isEmpty(cmdline) || motorConfig()->dev.motorPwmProtocol < PWM_TYPE_DSHOT150) {
         cliShowParseError();
@@ -5144,6 +5168,9 @@ const clicmd_t cmdTable[] = {
 #else
     CLI_COMMAND_DEF("dma", "show DMA assignments", "show", cliDma),
 #endif
+#endif
+#ifdef USE_DSHOT_TELEMETRY
+    CLI_COMMAND_DEF("dshot_telemetry_info", "display DShot telemetry info", NULL, cliDshotTelemetryInfo),
 #endif
 #ifdef USE_DSHOT
     CLI_COMMAND_DEF("dshotprog", "program DShot ESC(s)", "<index> <command>+", cliDshotProg),

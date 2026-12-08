@@ -634,6 +634,31 @@ pwm_output_dshot_init_unittest_DEFINES := \
 		GPIO_OType_PP=0 \
 		GPIO_PuPd_NOPULL=0
 
+# Real pwm_output.c: bidirectional DShot frame checksum and decoding of the ESC eRPM answer.
+dshot_telemetry_unittest_SRC := \
+		$(USER_DIR)/drivers/pwm_output.c
+
+dshot_telemetry_unittest_DEFINES := \
+		STM32F4 \
+		USE_DSHOT \
+		USE_DSHOT_TELEMETRY \
+		USE_TIMER \
+		GPIO_Mode_AF=2 \
+		GPIO_OType_PP=0 \
+		GPIO_PuPd_NOPULL=0
+
+# Real flight/rpm_filter.c on the real biquad maths: notch depth, pass band and skipped notches.
+rpm_filter_unittest_SRC := \
+		$(USER_DIR)/flight/rpm_filter.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/pg.c
+
+rpm_filter_unittest_DEFINES := \
+		USE_RPM_FILTER \
+		USE_DSHOT \
+		USE_DSHOT_TELEMETRY
+
 # Real common/time.c: RTC date conversion limits (2000-01-01 to 2099-12-31 UTC).
 time_unittest_SRC := \
 		$(USER_DIR)/common/time.c \
