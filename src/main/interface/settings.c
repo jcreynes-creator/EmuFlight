@@ -138,6 +138,13 @@ const char * const lookupTableRangefinderHardware[] = {
 };
 #endif
 
+#ifdef USE_FEEDFORWARD
+// sync with feedforwardAveraging_e
+static const char * const lookupTableFeedforwardAveraging[] = {
+    "OFF", "2_POINT", "3_POINT", "4_POINT"
+};
+#endif
+
 static const char * const lookupTableOffOn[] = {
     "OFF", "ON"
 };
@@ -507,6 +514,9 @@ const lookupTableEntry_t lookupTables[] = {
 #endif
     LOOKUP_TABLE_ENTRY(lookupTableMixerImplType),
     LOOKUP_TABLE_ENTRY(lookupTableDynNotchAxisType),
+#ifdef USE_FEEDFORWARD
+    LOOKUP_TABLE_ENTRY(lookupTableFeedforwardAveraging),
+#endif
 };
 
 #undef LOOKUP_TABLE_ENTRY
@@ -1004,6 +1014,27 @@ const clivalue_t valueTable[] = {
     { "i_yaw",                      VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_YAW].I) },
     { "d_yaw",                      VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_YAW].D) },
     { "df_yaw",                     VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, directFF_yaw) },
+#ifdef USE_FEEDFORWARD
+    // Betaflight 4.5 stick feedforward; 0 on all three axes turns it off
+    { "f_roll",                     VAR_UINT16 | PROFILE_VALUE, .config.minmax = { 0, 2000 }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_ROLL].F) },
+    { "f_pitch",                    VAR_UINT16 | PROFILE_VALUE, .config.minmax = { 0, 2000 }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_PITCH].F) },
+    { "f_yaw",                      VAR_UINT16 | PROFILE_VALUE, .config.minmax = { 0, 2000 }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_YAW].F) },
+    { "feedforward_transition",     VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 100 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, feedforward_transition) },
+    { "feedforward_averaging",      VAR_UINT8  | PROFILE_VALUE | MODE_LOOKUP, .config.lookup = { TABLE_FEEDFORWARD_AVERAGING }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, feedforward_averaging) },
+    { "feedforward_smooth_factor",  VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 95 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, feedforward_smooth_factor) },
+    { "feedforward_jitter_factor",  VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 20 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, feedforward_jitter_factor) },
+    { "feedforward_boost",          VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 50 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, feedforward_boost) },
+    { "feedforward_max_rate_limit", VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 200 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, feedforward_max_rate_limit) },
+#endif
+#ifdef USE_DYN_IDLE
+    // Betaflight 4.5 dynamic idle; needs dshot_bidir = ON, 0 turns it off
+    { "dyn_idle_min_rpm",           VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 200 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, dyn_idle_min_rpm) },
+    { "dyn_idle_p_gain",            VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 1, 250 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, dyn_idle_p_gain) },
+    { "dyn_idle_i_gain",            VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 1, 250 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, dyn_idle_i_gain) },
+    { "dyn_idle_d_gain",            VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 250 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, dyn_idle_d_gain) },
+    { "dyn_idle_max_increase",      VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 10, 255 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, dyn_idle_max_increase) },
+    { "dyn_idle_start_increase",    VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 10, 255 }, PG_PID_PROFILE_EXTRA, offsetof(pidProfileExtra_t, dyn_idle_start_increase) },
+#endif
 
     { "p_angle_low",                VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_LEVEL_LOW].P) },
     { "d_angle_low",                VAR_UINT8  | PROFILE_VALUE, .config.minmax = { 0, 200 }, PG_PID_PROFILE, offsetof(pidProfile_t, pid[PID_LEVEL_LOW].D) },

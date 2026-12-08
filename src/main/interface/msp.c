@@ -957,6 +957,47 @@ bool mspProcessOutCommand(uint8_t cmdMSP, sbuf_t *dst) {
         sbufWriteU8(dst, osdCanvasConfig()->displayPortDevice);
         break;
 #endif
+    case MSP_FEEDFORWARD_IDLE: {
+        // API 1.55.4
+        const pidProfileExtra_t *extra = currentPidProfileExtra();
+        sbufWriteU16(dst, currentPidProfile->pid[PID_ROLL].F);
+        sbufWriteU16(dst, currentPidProfile->pid[PID_PITCH].F);
+        sbufWriteU16(dst, currentPidProfile->pid[PID_YAW].F);
+        sbufWriteU8(dst, extra->feedforward_transition);
+        sbufWriteU8(dst, extra->feedforward_averaging);
+        sbufWriteU8(dst, extra->feedforward_smooth_factor);
+        sbufWriteU8(dst, extra->feedforward_jitter_factor);
+        sbufWriteU8(dst, extra->feedforward_boost);
+        sbufWriteU8(dst, extra->feedforward_max_rate_limit);
+        sbufWriteU8(dst, extra->dyn_idle_min_rpm);
+        sbufWriteU8(dst, extra->dyn_idle_p_gain);
+        sbufWriteU8(dst, extra->dyn_idle_i_gain);
+        sbufWriteU8(dst, extra->dyn_idle_d_gain);
+        sbufWriteU8(dst, extra->dyn_idle_max_increase);
+        sbufWriteU8(dst, extra->dyn_idle_start_increase);
+        uint8_t flags = 0;
+#ifdef USE_FEEDFORWARD
+        flags |= 1 << 0; // feedforward built in
+#endif
+#ifdef USE_DYN_IDLE
+        flags |= 1 << 1; // dynamic idle built in (it also needs dshot_bidir = ON)
+#endif
+        sbufWriteU8(dst, flags);
+        break;
+    }
+    case MSP_GYRO_HARDWARE: {
+        // API 1.55.3: count, then one gyroSensor_e per gyro (gyro 1 first)
+#ifdef USE_DUAL_GYRO
+        const uint8_t gyroCount = 2;
+#else
+        const uint8_t gyroCount = 1;
+#endif
+        sbufWriteU8(dst, gyroCount);
+        for (uint8_t i = 0; i < gyroCount; i++) {
+            sbufWriteU8(dst, gyroHardwareByIndex(i));
+        }
+        break;
+    }
 #ifdef USE_DSHOT_TELEMETRY
     case MSP_MOTOR_TELEMETRY: {
         // Betaflight layout. invalid is in 1/100 %, over the frames since the previous request.
@@ -1784,6 +1825,30 @@ mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, uint8_t cmdMSP, sbuf_t 
 #endif
 #endif
 #if defined(USE_MSP_DISPLAYPORT) && defined(USE_OSD_OVER_MSP_DISPLAYPORT)
+    case MSP_SET_FEEDFORWARD_IDLE: {
+        // API 1.55.4, values bounded as in the CLI
+        if (sbufBytesRemaining(src) < 18) {
+            return MSP_RESULT_ERROR;
+        }
+        pidProfileExtra_t *extra = pidProfileExtrasMutable(getCurrentPidProfileIndex());
+        currentPidProfile->pid[PID_ROLL].F = MIN(sbufReadU16(src), 2000);
+        currentPidProfile->pid[PID_PITCH].F = MIN(sbufReadU16(src), 2000);
+        currentPidProfile->pid[PID_YAW].F = MIN(sbufReadU16(src), 2000);
+        extra->feedforward_transition = MIN(sbufReadU8(src), 100);
+        extra->feedforward_averaging = MIN(sbufReadU8(src), FEEDFORWARD_AVERAGING_4_POINT);
+        extra->feedforward_smooth_factor = MIN(sbufReadU8(src), 95);
+        extra->feedforward_jitter_factor = MIN(sbufReadU8(src), 20);
+        extra->feedforward_boost = MIN(sbufReadU8(src), 50);
+        extra->feedforward_max_rate_limit = MIN(sbufReadU8(src), 200);
+        extra->dyn_idle_min_rpm = MIN(sbufReadU8(src), 200);
+        extra->dyn_idle_p_gain = constrain(sbufReadU8(src), 1, 250);
+        extra->dyn_idle_i_gain = constrain(sbufReadU8(src), 1, 250);
+        extra->dyn_idle_d_gain = MIN(sbufReadU8(src), 250);
+        extra->dyn_idle_max_increase = MAX(sbufReadU8(src), 10);
+        extra->dyn_idle_start_increase = MAX(sbufReadU8(src), 10);
+        pidInitConfig(currentPidProfile);
+        break;
+    }
     case MSP_SET_OSD_CANVAS: {
         if (sbufBytesRemaining(src) < 2) {
             return MSP_RESULT_ERROR;

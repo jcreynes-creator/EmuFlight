@@ -28,6 +28,7 @@
 #include "build/debug.h"
 
 #include "common/axis.h"
+#include "common/filter.h"
 #include "common/maths.h"
 #include "common/utils.h"
 #include "common/time.h"
@@ -524,8 +525,206 @@ FAST_CODE uint8_t processRcSmoothingFilter(void) {
 }
 #endif // USE_RC_SMOOTHING_FILTER
 
+#ifdef USE_FEEDFORWARD
+// Stick feedforward, ported from Betaflight 4.5 (fc/rc.c calculateFeedforward).
+// Runs once per rx frame on the raw (unsmoothed) setpoint, then a PT3 smooths it at the PID rate.
+// Nothing runs while f_roll/f_pitch/f_yaw are all 0.
+#define FEEDFORWARD_MAX_AVERAGING 4
+#define FEEDFORWARD_SMOOTHING_AUTO_FACTOR 0.375f   // Betaflight auto factor 1.5 / (1 + 30 / 10)
+#define FEEDFORWARD_SMOOTHING_MIN_HZ 15.0f
+
+typedef struct feedforwardRuntime_s {
+    bool enabled;
+    float transition;
+    float transitionInv;
+    uint8_t averaging;            // number of points, 1 = off
+    float smoothFactor;
+    float jitterFactor;
+    float jitterFactorInv;
+    float boostFactor;
+    float maxRateLimit;
+} feedforwardRuntime_t;
+
+static FAST_RAM_ZERO_INIT feedforwardRuntime_t ff;
+STATIC_UNIT_TESTED FAST_RAM_ZERO_INIT float maxRcRate[XYZ_AXIS_COUNT];
+STATIC_UNIT_TESTED FAST_RAM_ZERO_INIT float feedforwardRaw[XYZ_AXIS_COUNT];
+static FAST_RAM_ZERO_INIT ptnFilter_t feedforwardPt3[XYZ_AXIS_COUNT];
+static FAST_RAM_ZERO_INIT float feedforwardCutoffHz;
+static FAST_RAM_ZERO_INIT float feedforwardAvgRxIntervalUs;
+
+void feedforwardInit(const pidProfileExtra_t *extra, bool enabled) {
+    ff.enabled = enabled;
+    ff.transition = extra->feedforward_transition / 100.0f;
+    ff.transitionInv = extra->feedforward_transition ? 100.0f / extra->feedforward_transition : 0.0f;
+    ff.averaging = MIN(extra->feedforward_averaging, FEEDFORWARD_MAX_AVERAGING - 1) + 1;
+    ff.smoothFactor = 1.0f - 0.01f * extra->feedforward_smooth_factor;
+    ff.jitterFactor = extra->feedforward_jitter_factor;
+    // the extra division by 2 averages the sum of the two previous rcCommand deltas
+    ff.jitterFactorInv = extra->feedforward_jitter_factor ? 1.0f / (2.0f * extra->feedforward_jitter_factor) : 0.0f;
+    ff.boostFactor = 0.1f * extra->feedforward_boost;
+    ff.maxRateLimit = extra->feedforward_max_rate_limit;
+    feedforwardCutoffHz = 0.0f; // forces a filter (re)initialisation on the next rx frame
+    for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+        feedforwardRaw[axis] = 0.0f;
+    }
+}
+
+static float feedforwardAverage(int axis, float value) {
+    static FAST_RAM_ZERO_INIT float history[XYZ_AXIS_COUNT][FEEDFORWARD_MAX_AVERAGING];
+    static FAST_RAM_ZERO_INIT uint8_t head[XYZ_AXIS_COUNT];
+    history[axis][head[axis]] = value;
+    head[axis] = (head[axis] + 1) % ff.averaging;
+    float sum = 0.0f;
+    for (int i = 0; i < ff.averaging; i++) {
+        sum += history[axis][i];
+    }
+    return sum / ff.averaging;
+}
+
+static void feedforwardUpdateSmoothing(void) {
+    if (targetPidLooptime == 0) {
+        return;
+    }
+    const float intervalUs = currentRxRefreshRate;
+    if (feedforwardAvgRxIntervalUs == 0.0f) {
+        feedforwardAvgRxIntervalUs = intervalUs;
+    } else {
+        feedforwardAvgRxIntervalUs += 0.1f * (intervalUs - feedforwardAvgRxIntervalUs);
+    }
+    const float cutoffHz = MAX(FEEDFORWARD_SMOOTHING_MIN_HZ, FEEDFORWARD_SMOOTHING_AUTO_FACTOR * 1e6f / feedforwardAvgRxIntervalUs);
+    const float pidDt = targetPidLooptime * 1e-6f;
+    if (feedforwardCutoffHz == 0.0f) {
+        for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+            ptnFilterInit(&feedforwardPt3[axis], 3, lrintf(cutoffHz), pidDt);
+        }
+        feedforwardCutoffHz = cutoffHz;
+    } else if (fabsf(cutoffHz - feedforwardCutoffHz) > 0.1f * feedforwardCutoffHz) {
+        // follow a lasting change of the rx rate without touching the filter state
+        for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
+            ptnFilterUpdate(&feedforwardPt3[axis], cutoffHz, 1.961459177f, pidDt); // PT3 cutoff scale
+        }
+        feedforwardCutoffHz = cutoffHz;
+    }
+}
+
+STATIC_UNIT_TESTED void calculateFeedforward(int axis, float setpoint, float rcCommandValue, float rcDeflectionAbsRaw, float rxIntervalUs) {
+    const float rxInterval = rxIntervalUs * 1e-6f;
+    float rxRate = 1.0f / rxInterval;
+    static FAST_RAM_ZERO_INIT float prevRxInterval;
+    static FAST_RAM_ZERO_INIT float prevRcCommand[XYZ_AXIS_COUNT];
+    static FAST_RAM_ZERO_INIT float prevRcCommandDeltaAbs[XYZ_AXIS_COUNT];
+    static FAST_RAM_ZERO_INIT float prevSetpoint[XYZ_AXIS_COUNT];
+    static FAST_RAM_ZERO_INIT float prevSetpointSpeed[XYZ_AXIS_COUNT];
+    static FAST_RAM_ZERO_INIT float prevAcceleration[XYZ_AXIS_COUNT];
+    static FAST_RAM_ZERO_INIT bool prevDuplicatePacket[XYZ_AXIS_COUNT];
+
+    const float rcCommandDeltaAbs = fabsf(rcCommandValue - prevRcCommand[axis]);
+    prevRcCommand[axis] = rcCommandValue;
+    float setpointSpeed = setpoint - prevSetpoint[axis];
+    prevSetpoint[axis] = setpoint;
+    float setpointAcceleration;
+
+    // attenuators
+    float zeroTheAcceleration = 1.0f;
+    float jitterAttenuator = 1.0f;
+    if (ff.jitterFactor) {
+        if (rcCommandDeltaAbs < ff.jitterFactor) {
+            jitterAttenuator = MAX(1.0f - (rcCommandDeltaAbs + prevRcCommandDeltaAbs[axis]) * ff.jitterFactorInv, 0.0f);
+            jitterAttenuator = 1.0f - jitterAttenuator * jitterAttenuator;
+        }
+    }
+    prevRcCommandDeltaAbs[axis] = rcCommandDeltaAbs;
+
+    // interpolate the setpoint speed over duplicate rx packets
+    if (rcCommandDeltaAbs) {
+        if (prevDuplicatePacket[axis]) {
+            rxRate = 1.0f / (rxInterval + prevRxInterval);
+            zeroTheAcceleration = 0.0f;
+        }
+        setpointSpeed *= rxRate;
+        prevDuplicatePacket[axis] = false;
+    } else {
+        if (!prevDuplicatePacket[axis]) {
+            // first duplicate after movement
+            setpointSpeed = prevSetpointSpeed[axis];
+            if (fabsf(setpoint) < 0.95f * maxRcRate[axis]) {
+                setpointSpeed += prevAcceleration[axis];
+            }
+        } else {
+            // second and later duplicates
+            setpointSpeed = 0.0f;
+            prevSetpointSpeed[axis] = 0.0f;
+        }
+        zeroTheAcceleration = 0.0f;
+        prevDuplicatePacket[axis] = true;
+    }
+    prevRxInterval = rxInterval; // same value for every axis of a frame, as in Betaflight
+
+    setpointSpeed = prevSetpointSpeed[axis] + ff.smoothFactor * (setpointSpeed - prevSetpointSpeed[axis]);
+    setpointAcceleration = (setpointSpeed - prevSetpointSpeed[axis]) * rxRate * 0.01f;
+    prevSetpointSpeed[axis] = setpointSpeed;
+    setpointAcceleration = prevAcceleration[axis] + ff.smoothFactor * (setpointAcceleration - prevAcceleration[axis]);
+    prevAcceleration[axis] = setpointAcceleration * zeroTheAcceleration;
+    setpointAcceleration *= ff.boostFactor * jitterAttenuator * zeroTheAcceleration;
+
+    float feedforward = setpointSpeed + setpointAcceleration;
+    if (axis == FD_ROLL) {
+        DEBUG_SET(DEBUG_FEEDFORWARD, 0, lrintf(setpoint));
+        DEBUG_SET(DEBUG_FEEDFORWARD, 1, lrintf(setpointSpeed * 0.1f));
+        DEBUG_SET(DEBUG_FEEDFORWARD, 2, lrintf(feedforward * 0.1f));
+    }
+    if (ff.transition != 0.0f && rcDeflectionAbsRaw < ff.transition) {
+        feedforward *= rcDeflectionAbsRaw * ff.transitionInv;
+    }
+    if (ff.averaging > 1) {
+        feedforward = feedforwardAverage(axis, feedforward);
+    }
+    feedforward *= jitterAttenuator;
+    if (ff.maxRateLimit && axis < FD_YAW) {
+        if (feedforward * setpoint > 0.0f) { // same direction
+            const float limit = (maxRcRate[axis] - fabsf(setpoint)) * ff.maxRateLimit;
+            feedforward = (limit > 0.0f) ? constrainf(feedforward, -limit, limit) : 0.0f;
+        }
+    }
+    feedforwardRaw[axis] = feedforward;
+    if (axis == FD_ROLL) {
+        DEBUG_SET(DEBUG_FEEDFORWARD, 3, lrintf(feedforward * 0.1f));
+    }
+}
+
+static void processFeedforward(void) {
+    feedforwardUpdateSmoothing();
+    for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+        float setpoint = 0.0f;
+        float rcCommandf = 0.0f;
+#ifdef USE_GPS_RESCUE
+        if (!((axis == FD_YAW) && FLIGHT_MODE(GPS_RESCUE_MODE)))
+#endif
+        {
+            rcCommandf = rcCommand[axis] / 500.0f;
+            setpoint = constrainf(applyRates(axis, rcCommandf, fabsf(rcCommandf)), -SETPOINT_RATE_LIMIT, SETPOINT_RATE_LIMIT);
+        }
+        calculateFeedforward(axis, setpoint, rcCommand[axis], fabsf(rcCommandf), currentRxRefreshRate);
+    }
+}
+
+// Once per PID loop and axis: the smoothed feedforward, in deg/s/s like Betaflight's
+FAST_CODE float feedforwardApply(int axis) {
+    if (feedforwardCutoffHz == 0.0f) {
+        return 0.0f;
+    }
+    return ptnFilterApply(&feedforwardPt3[axis], feedforwardRaw[axis]);
+}
+#endif // USE_FEEDFORWARD
+
 FAST_CODE void processRcCommand(void) {
     uint8_t updatedChannel;
+#ifdef USE_FEEDFORWARD
+    // rcCommand still holds the raw rx values here: the smoothing below overwrites them
+    if (isRXDataNew && ff.enabled) {
+        processFeedforward();
+    }
+#endif
     switch (rxConfig()->rc_smoothing_type) {
 #ifdef USE_RC_SMOOTHING_FILTER
     case RC_SMOOTHING_TYPE_FILTER:
@@ -827,6 +1026,11 @@ void initRcProcessing(void) {
         interpolationChannels |= THROTTLE_FLAG;
         break;
     }
+#ifdef USE_FEEDFORWARD
+    for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+        maxRcRate[axis] = applyRates(axis, 1.0f, 1.0f);
+    }
+#endif
 #ifdef USE_YAW_SPIN_RECOVERY
     const int maxYawRate = (int)applyRates(FD_YAW, 1.0f, 1.0f);
     initYawSpinRecovery(maxYawRate);

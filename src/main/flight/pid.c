@@ -20,6 +20,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <string.h>
 #include <math.h>
 
@@ -39,6 +40,7 @@
 #include "drivers/sound_beeper.h"
 #include "drivers/time.h"
 
+#include "fc/config.h"
 #include "fc/controlrate_profile.h"
 
 #include "fc/fc_core.h"
@@ -115,6 +117,32 @@ PG_RESET_TEMPLATE(pidConfig_t, pidConfig,
 #endif
 
 PG_REGISTER_ARRAY_WITH_RESET_FN(pidProfile_t, PID_PROFILE_COUNT, pidProfiles, PG_PID_PROFILE, 8);
+
+PG_REGISTER_ARRAY_WITH_RESET_FN(pidProfileExtra_t, PID_PROFILE_COUNT, pidProfileExtras, PG_PID_PROFILE_EXTRA, 0);
+
+void pgResetFn_pidProfileExtras(pidProfileExtra_t *pidProfileExtras) {
+    for (int i = 0; i < PID_PROFILE_COUNT; i++) {
+        // Betaflight 4.5 defaults; the feature stays off until f_roll/f_pitch/f_yaw or dyn_idle_min_rpm is set
+        RESET_CONFIG(pidProfileExtra_t, &pidProfileExtras[i],
+            .feedforward_transition = 0,
+            .feedforward_averaging = FEEDFORWARD_AVERAGING_OFF,
+            .feedforward_smooth_factor = 25,
+            .feedforward_jitter_factor = 7,
+            .feedforward_boost = 15,
+            .feedforward_max_rate_limit = 90,
+            .dyn_idle_min_rpm = 0,
+            .dyn_idle_p_gain = 50,
+            .dyn_idle_i_gain = 50,
+            .dyn_idle_d_gain = 50,
+            .dyn_idle_max_increase = 150,
+            .dyn_idle_start_increase = 50,
+        );
+    }
+}
+
+const pidProfileExtra_t *currentPidProfileExtra(void) {
+    return pidProfileExtras(getCurrentPidProfileIndex());
+}
 
 void resetPidProfile(pidProfile_t *pidProfile) {
     RESET_CONFIG(pidProfile_t, pidProfile,
@@ -401,6 +429,20 @@ void pidInitConfig(const pidProfile_t *pidProfile) {
         setPointDTransition[axis] = pidProfile->setPointDTransition[axis] / 100.0f;
     }
     directFF[0] = DIRECT_FF_SCALE * pidProfile->directFF_yaw;
+#ifdef USE_FEEDFORWARD
+    bool feedforwardEnabled = false;
+    for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+        pidCoefficient[axis].Kf = FEEDFORWARD_SCALE * (pidProfile->pid[axis].F * 0.01f);
+        feedforwardEnabled |= pidProfile->pid[axis].F != 0;
+    }
+    {
+        // the extra settings that belong to this pid profile
+        const ptrdiff_t profileIndex = pidProfile - pidProfiles(0);
+        const pidProfileExtra_t *extra = (profileIndex >= 0 && profileIndex < PID_PROFILE_COUNT)
+            ? pidProfileExtras(profileIndex) : currentPidProfileExtra();
+        feedforwardInit(extra, feedforwardEnabled);
+    }
+#endif
     DF_angle_low = DIRECT_FF_SCALE * pidProfile->pid[PID_LEVEL_LOW].I;
     DF_angle_high = DIRECT_FF_SCALE * pidProfile->pid[PID_LEVEL_HIGH].I;
     feathered_pids = pidProfile->feathered_pids / 100.0f;
@@ -452,6 +494,7 @@ void pidInit(const pidProfile_t *pidProfile) {
 void pidCopyProfile(uint8_t dstPidProfileIndex, uint8_t srcPidProfileIndex) {
     if ((dstPidProfileIndex < PID_PROFILE_COUNT && srcPidProfileIndex < PID_PROFILE_COUNT) && dstPidProfileIndex != srcPidProfileIndex) {
         memcpy(pidProfilesMutable(dstPidProfileIndex), pidProfilesMutable(srcPidProfileIndex), sizeof(pidProfile_t));
+        memcpy(pidProfileExtrasMutable(dstPidProfileIndex), pidProfileExtrasMutable(srcPidProfileIndex), sizeof(pidProfileExtra_t));
     }
 }
 
@@ -865,6 +908,16 @@ void pidController(const pidProfile_t *pidProfile, const rollAndPitchTrims_t *an
             directFeedForward = currentPidSetpoint * directFF[axis];
         }
 
+#ifdef USE_FEEDFORWARD
+        // -----calculate stick feedforward component (Betaflight 4.5): setpoint speed and boost
+        // from the rx frames, smoothed in fc_rc.c. Not on self-levelled axes, as in Betaflight.
+        if (pidCoefficient[axis].Kf != 0.0f && !(axis <= FD_PITCH && pidLevelActive[axis])) {
+            pidData[axis].F = pidCoefficient[axis].Kf * feedforwardApply(axis);
+        } else {
+            pidData[axis].F = 0.0f;
+        }
+#endif
+
 #ifdef USE_YAW_SPIN_RECOVERY
         if (gyroYawSpinDetected()) {
             temporaryIterm[axis] = 0; // in yaw spin always disable I
@@ -872,6 +925,7 @@ void pidController(const pidProfile_t *pidProfile, const rollAndPitchTrims_t *an
                 // zero PIDs on pitch and roll leaving yaw P to correct spin
                 pidData[axis].P = 0;
                 pidData[axis].D = 0;
+                pidData[axis].F = 0;
             }
         }
 #endif // USE_YAW_SPIN_RECOVERY
@@ -881,6 +935,7 @@ void pidController(const pidProfile_t *pidProfile, const rollAndPitchTrims_t *an
             pidData[axis].P = 0;
             temporaryIterm[axis] = 0;
             pidData[axis].D = 0;
+            pidData[axis].F = 0;
             pidData[axis].Sum = 0;
         }
 
@@ -899,7 +954,7 @@ void pidController(const pidProfile_t *pidProfile, const rollAndPitchTrims_t *an
             pidData[axis].D *= getThrottleDAttenuation();
         }
 
-        const float pidSum = pidData[axis].P + pidData[axis].I + pidData[axis].D + directFeedForward;
+        const float pidSum = pidData[axis].P + pidData[axis].I + pidData[axis].D + pidData[axis].F + directFeedForward;
         pidData[axis].Sum = pidSum * scaledAxisPid[axis];
     }
 }

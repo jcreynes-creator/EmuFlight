@@ -65,7 +65,7 @@
 
 #define API_VERSION_MAJOR                   1  // increment when major changes are made
 #define API_VERSION_MINOR                   55 // increment after a release, to set the version for all changes to go into the following release (if no changes to MSP are made between the releases, this can be reverted before the release)
-#define API_VERSION_PATCH                   2  // increment once per backward-compatible MSP feature; reset to 0 on a minor bump
+#define API_VERSION_PATCH                   4  // increment once per backward-compatible MSP feature; reset to 0 on a minor bump
 
 #define API_VERSION_LENGTH                  3
 
@@ -338,6 +338,9 @@
 #define MSP_V2_FRAME             255    //MSPv2 payload indicator
 
 // Additional commands that are not compatible with MultiWii
+#define MSP_GYRO_HARDWARE        157    //out message         Gyro count, then gyroSensor_e of each gyro (gyro 1 first). API 1.55.3
+#define MSP_FEEDFORWARD_IDLE     158    //out message         Feedforward (Betaflight 4.5) and dynamic idle settings of the current pid profile. API 1.55.4
+#define MSP_SET_FEEDFORWARD_IDLE 159    //in message          Same layout as MSP_FEEDFORWARD_IDLE without the trailing flags byte. API 1.55.4
 #define MSP_STATUS_EX            150    //out message         cycletime, errors_count, CPU load, sensor present etc
 #define MSP_UID                  160    //out message         Unique device ID
 #define MSP_GPSSVINFO            164    //out message         get Signal Strength (only U-Blox)

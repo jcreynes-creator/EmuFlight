@@ -52,3 +52,8 @@ bool rcSmoothingAutoCalculate(void);
 bool rcSmoothingInitializationComplete(void);
 #endif
 void updateRcRefreshRate(timeUs_t currentTimeUs);
+#ifdef USE_FEEDFORWARD
+struct pidProfileExtra_s;
+void feedforwardInit(const struct pidProfileExtra_s *extra, bool enabled);
+float feedforwardApply(int axis);
+#endif

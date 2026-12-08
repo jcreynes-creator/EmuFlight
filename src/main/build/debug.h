@@ -98,6 +98,8 @@ typedef enum {
     DEBUG_HORIZON,
     DEBUG_DSHOT_RPM_TELEMETRY,
     DEBUG_RPM_FILTER,
+    DEBUG_FEEDFORWARD,
+    DEBUG_DYN_IDLE,
     DEBUG_COUNT
 } debugType_e;
 

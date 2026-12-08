@@ -64,6 +64,9 @@ uint8_t eepromData[EEPROM_SIZE];
 #  define FLASH_PAGE_SIZE                 ((uint32_t)0x20000) // 128K sectors
 # elif defined(STM32H7A3xx) || defined(STM32H7A3xxQ)
 #  define FLASH_PAGE_SIZE                 ((uint32_t)0x2000)  // 8K sectors
+// AT32F435, as in the generic AT32F435G/M targets
+# elif defined(AT32F435)
+#  define FLASH_PAGE_SIZE                 ((uint32_t)0x1000) // 4K sectors
 # elif defined(UNIT_TEST)
 #  define FLASH_PAGE_SIZE                 (0x400)
 // SIMULATOR

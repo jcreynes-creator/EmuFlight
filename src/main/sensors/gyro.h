@@ -191,6 +191,7 @@ void gyroUpdate(timeUs_t currentTimeUs);
 bool gyroGetAverage(quaternion *vAverage);
 const extDevice_t *gyroSensorBus(void);
 struct gyroDev_s *gyroSensorGetDev(void);
+gyroSensor_e gyroHardwareByIndex(uint8_t index);
 struct mpuConfiguration_s;
 const struct mpuConfiguration_s *gyroMpuConfiguration(void);
 struct mpuDetectionResult_s;

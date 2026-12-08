@@ -88,6 +88,8 @@
 // Both stay idle at run time until dshot_bidir is ON.
 #define USE_DSHOT_TELEMETRY
 #define USE_RPM_FILTER
+// Dynamic idle holds a minimum motor RPM; idle until dyn_idle_min_rpm > 0 and dshot_bidir is ON
+#define USE_DYN_IDLE
 #define USE_GYRO_DATA_ANALYSE
 #define USE_ADC_INTERNAL
 #define USE_TIMER_UP_CONFIG
@@ -250,6 +252,8 @@
 
 #if (FLASH_SIZE > 128)
 #define USE_PEGASUS_UI
+// Betaflight 4.5 style stick feedforward (off while f_roll/f_pitch/f_yaw are 0)
+#define USE_FEEDFORWARD
 #define USE_SMITH_PREDICTOR
 #define USE_SERIALRX_SUMH       // Graupner legacy protocol
 #define USE_CAMERA_CONTROL
