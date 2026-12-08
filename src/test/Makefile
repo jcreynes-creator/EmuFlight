@@ -648,6 +648,15 @@ dshot_telemetry_unittest_DEFINES := \
 		GPIO_PuPd_NOPULL=0
 
 # Real flight/rpm_filter.c on the real biquad maths: notch depth, pass band and skipped notches.
+feedforward_unittest_SRC := \
+		$(USER_DIR)/fc/fc_rc.c \
+		$(USER_DIR)/common/filter.c \
+		$(USER_DIR)/common/maths.c \
+		$(USER_DIR)/pg/pg.c
+
+feedforward_unittest_DEFINES := \
+		USE_FEEDFORWARD
+
 rpm_filter_unittest_SRC := \
 		$(USER_DIR)/flight/rpm_filter.c \
 		$(USER_DIR)/common/filter.c \

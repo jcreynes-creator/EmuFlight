@@ -119,6 +119,9 @@ typedef enum {
 #endif
     TABLE_MIXER_IMPL_TYPE,
     TABLE_DYN_NOTCH_AXIS_TYPE,
+#ifdef USE_FEEDFORWARD
+    TABLE_FEEDFORWARD_AVERAGING,
+#endif
     LOOKUP_TABLE_COUNT
 } lookupTableIndex_e;
 

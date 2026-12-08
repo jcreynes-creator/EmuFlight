@@ -42,6 +42,7 @@
 #define ITERM_SCALE 0.244381f
 #define DTERM_SCALE 0.000529f
 #define DIRECT_FF_SCALE 0.005f
+#define FEEDFORWARD_SCALE 0.013754f // same scale as Betaflight, so f_roll/f_pitch/f_yaw values carry over
 
 typedef enum {
     PID_ROLL,
@@ -161,6 +162,35 @@ typedef struct pidProfile_s {
 
 PG_DECLARE_ARRAY(pidProfile_t, PID_PROFILE_COUNT, pidProfiles);
 
+typedef enum {
+    FEEDFORWARD_AVERAGING_OFF,
+    FEEDFORWARD_AVERAGING_2_POINT,
+    FEEDFORWARD_AVERAGING_3_POINT,
+    FEEDFORWARD_AVERAGING_4_POINT,
+} feedforwardAveraging_e;
+
+// Per PID profile settings added after pidProfile_t was frozen: a separate PG keeps
+// existing pidProfile settings loading unchanged. Index = PID profile index.
+// The feedforward gains themselves are pidProfile_t pid[ROLL..YAW].F.
+typedef struct pidProfileExtra_s {
+    uint8_t feedforward_transition;      // 0-100: below this stick deflection, feedforward fades in
+    uint8_t feedforward_averaging;       // feedforwardAveraging_e
+    uint8_t feedforward_smooth_factor;   // 0-95: smoothing of the setpoint speed and acceleration
+    uint8_t feedforward_jitter_factor;   // 0-20: attenuates feedforward on slow, jittery stick input
+    uint8_t feedforward_boost;           // 0-50: stick acceleration element
+    uint8_t feedforward_max_rate_limit;  // 0-150: holds back feedforward near the maximum rate
+    uint8_t dyn_idle_min_rpm;            // x100 RPM; 0 = dynamic idle off (needs dshot_bidir)
+    uint8_t dyn_idle_p_gain;
+    uint8_t dyn_idle_i_gain;
+    uint8_t dyn_idle_d_gain;
+    uint8_t dyn_idle_max_increase;       // x0.1 %: idle increase limit with airmode active
+    uint8_t dyn_idle_start_increase;     // x0.1 %: idle increase limit before airmode activates
+} pidProfileExtra_t;
+
+PG_DECLARE_ARRAY(pidProfileExtra_t, PID_PROFILE_COUNT, pidProfileExtras);
+
+const pidProfileExtra_t *currentPidProfileExtra(void);
+
 typedef struct pidConfig_s {
     uint8_t pid_process_denom;                   // Processing denominator for PID controller vs gyro sampling rate
     uint8_t runaway_takeoff_prevention;          // off, on - enables pidsum runaway disarm logic
@@ -177,6 +207,7 @@ typedef struct pidAxisData_s {
     float P;
     float I;
     float D;
+    float F;
 
     float Sum;
 } pidAxisData_t;

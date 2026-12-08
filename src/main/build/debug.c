@@ -79,5 +79,7 @@ const char * const debugModeNames[DEBUG_COUNT] = {
     "ANGLE",
     "HORIZON",
     "DSHOT_RPM_TELEMETRY",
-    "RPM_FILTER"
+    "RPM_FILTER",
+    "FEEDFORWARD",
+    "DYN_IDLE"
 };

@@ -406,6 +406,49 @@ bool mixerIsOutputSaturated(int axis, float errorRate) {
 
 // All PWM motor scaling is done to standard PWM range of 1000-2000 for easier tick conversion with legacy code / configurator
 // DSHOT scaling is done to the actual dshot range
+#ifdef USE_DYN_IDLE
+// Dynamic idle, ported from Betaflight 4.5: a PID on the slowest motor's RPM raises the
+// bottom of the motor range so that no motor drops below dyn_idle_min_rpm.
+static FAST_RAM_ZERO_INIT float motorOutputLowConfigured;
+static FAST_RAM_ZERO_INIT float dynIdleMinRps;
+static FAST_RAM_ZERO_INIT float dynIdlePGain, dynIdleIGain, dynIdleDGain;
+static FAST_RAM_ZERO_INIT float dynIdleMaxIncrease, dynIdleStartIncrease;
+static FAST_RAM_ZERO_INIT float dynIdleI;
+static FAST_RAM_ZERO_INIT float minRpsDelayK, prevMinRps;
+static FAST_RAM_ZERO_INIT float erpmToRps;
+
+static float getMinMotorFrequencyHz(void) {
+    uint16_t minErpm = UINT16_MAX;
+    for (int i = 0; i < motorCount; i++) {
+        minErpm = MIN(minErpm, getDshotTelemetry(i));
+    }
+    return minErpm * erpmToRps;
+}
+
+static float dynIdleMotorRangeMinIncrease(void) {
+    if (!ARMING_FLAG(ARMED)) {
+        dynIdleI = 0.0f;
+        prevMinRps = 0.0f;
+        return 0.0f;
+    }
+    const float maxIncrease = isAirmodeActivated() ? dynIdleMaxIncrease : dynIdleStartIncrease;
+    float minRps = getMinMotorFrequencyHz();
+    DEBUG_SET(DEBUG_DYN_IDLE, 3, lrintf(minRps * 10.0f));
+    float rpsError = dynIdleMinRps - minRps;
+    // PT1 type lowpass delay and smoothing for D
+    minRps = prevMinRps + minRpsDelayK * (minRps - prevMinRps);
+    const float dynIdleD = (prevMinRps - minRps) * dynIdleDGain;
+    prevMinRps = minRps;
+    const float dynIdleP = rpsError * dynIdlePGain;
+    rpsError = MAX(-0.1f, rpsError); // I rises fast, falls slowly
+    dynIdleI = constrainf(dynIdleI + rpsError * dynIdleIGain, 0.0f, maxIncrease);
+    DEBUG_SET(DEBUG_DYN_IDLE, 0, MAX(-1000, lrintf(dynIdleP * 10000)));
+    DEBUG_SET(DEBUG_DYN_IDLE, 1, lrintf(dynIdleI * 10000));
+    DEBUG_SET(DEBUG_DYN_IDLE, 2, lrintf(dynIdleD * 10000));
+    return constrainf(dynIdleP + dynIdleI + dynIdleD, 0.0f, maxIncrease);
+}
+#endif
+
 void initEscEndpoints(void) {
     float motorOutputLimit = 1.0f;
     if (currentPidProfile->motor_output_limit < 100) {
@@ -451,6 +494,9 @@ void initEscEndpoints(void) {
         break;
     }
     rcCommandThrottleRange = PWM_RANGE_MAX - PWM_RANGE_MIN;
+#ifdef USE_DYN_IDLE
+    motorOutputLowConfigured = motorOutputLow;
+#endif
 }
 
 void mixerInit(mixerMode_e mixerMode) {
@@ -663,9 +709,14 @@ static void calculateThrottleAndCurrentMotorEndpoints(timeUs_t currentTimeUs) {
         throttle = rcCommand[THROTTLE] - PWM_RANGE_MIN + throttleAngleCorrection;
         currentThrottleInputRange = rcCommandThrottleRange;
         motorRangeMin = motorOutputLow;
+#ifdef USE_DYN_IDLE
+        if (dynIdleMinRps > 0.0f) {
+            motorRangeMin += dynIdleMotorRangeMinIncrease() * (motorOutputHigh - motorOutputLow);
+        }
+#endif
         motorRangeMax = motorOutputHigh;
-        motorOutputMin = motorOutputLow;
-        motorOutputRange = motorOutputHigh - motorOutputLow;
+        motorOutputMin = motorRangeMin;
+        motorOutputRange = motorOutputHigh - motorRangeMin;
         if (getBoxIdState(BOXUSER4)) {
             controllerMix3DModeSign = -1;
         } else {
@@ -675,7 +726,27 @@ static void calculateThrottleAndCurrentMotorEndpoints(timeUs_t currentTimeUs) {
     throttle = constrainf(throttle / currentThrottleInputRange, 0.0f, 1.0f);
 }
 
+
 void mixerInitProfile(void) {
+#ifdef USE_DYN_IDLE
+    const pidProfileExtra_t *extra = currentPidProfileExtra();
+    dynIdleMinRps = 0.0f;
+    motorOutputLow = motorOutputLowConfigured;
+    if (useDshotTelemetry && isMotorProtocolDshot() && !feature(FEATURE_3D) && extra->dyn_idle_min_rpm && targetPidLooptime) {
+        const float pidDt = targetPidLooptime * 1e-6f;
+        dynIdleMinRps = extra->dyn_idle_min_rpm * 100.0f / 60.0f;
+        dynIdlePGain = extra->dyn_idle_p_gain * 0.00015f;
+        dynIdleIGain = extra->dyn_idle_i_gain * 0.01f * pidDt;
+        dynIdleDGain = extra->dyn_idle_d_gain * 0.0000003f / pidDt;
+        dynIdleMaxIncrease = extra->dyn_idle_max_increase * 0.001f;
+        dynIdleStartIncrease = extra->dyn_idle_start_increase * 0.001f;
+        minRpsDelayK = 800 * pidDt / 20.0f; // approx 20 ms D delay, suits many motors
+        erpmToRps = 100.0f / 60.0f / (MAX(motorConfig()->motorPoleCount, 2) / 2.0f);
+        dynIdleI = 0.0f;
+        prevMinRps = 0.0f;
+        motorOutputLow = DSHOT_MIN_THROTTLE; // the controller replaces dshot_idle_value
+    }
+#endif
     linearThrustEnabled = currentPidProfile->linear_thrust_low_output && currentPidProfile->linear_thrust_high_output; // both have to be != 0 or a division by 0 could happen
     mixerImpl = currentPidProfile->mixer_impl;
     mixerLaziness = currentPidProfile->mixer_laziness && linearThrustEnabled; // laziness requires linear thrust
@@ -884,6 +955,12 @@ FAST_CODE_NOINLINE void mixTable(timeUs_t currentTimeUs) {
     }
 #endif
     loggingThrottle = throttle;
+#ifdef USE_DYN_IDLE
+    // 1% throttle floor at zero stick while dynamic idle holds the motors
+    if (dynIdleMinRps > 0.0f) {
+        throttle = MAX(throttle, 0.01f);
+    }
+#endif
 
     float motorMix[MAX_SUPPORTED_MOTORS];
 
