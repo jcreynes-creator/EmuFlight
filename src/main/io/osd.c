@@ -1176,8 +1176,8 @@ void osdInit(displayPort_t *osdDisplayPortToUse) {
     armState = ARMING_FLAG(ARMED);
     memset(blinkBits, 0, sizeof(blinkBits));
     displayClearScreen(osdDisplayPort);
-#if defined(USE_HDZERO_OSD)
-    if ((vcdProfile()->video_system == VIDEO_SYSTEM_HD) && (pCurrentDisplay->cols > 30))
+#if defined(USE_HDZERO_OSD) || defined(USE_MSP_DISPLAYPORT)
+    if ((vcdProfile()->video_system == VIDEO_SYSTEM_HD) && (osdDisplayPort->cols > 30))
         { leftScreen = HDINDENT; }
     else
 #endif

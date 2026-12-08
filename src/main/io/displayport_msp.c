@@ -27,6 +27,7 @@
 
 #ifdef USE_MSP_DISPLAYPORT
 
+#include "common/maths.h"
 #include "common/utils.h"
 
 #include "pg/pg.h"
@@ -39,10 +40,20 @@
 
 #include "io/displayport_msp.h"
 
+#include "pg/vcd.h"
+
 #include "msp/msp_serial.h"
 
 // no template required since defaults are zero
 PG_REGISTER(displayPortProfile_t, displayPortProfileMsp, PG_DISPLAY_PORT_MSP_CONFIG, 0);
+
+PG_REGISTER_WITH_RESET_TEMPLATE(osdCanvasConfig_t, osdCanvasConfig, PG_OSD_CANVAS_CONFIG, 0);
+
+PG_RESET_TEMPLATE(osdCanvasConfig_t, osdCanvasConfig,
+    .displayPortDevice = OSD_DISPLAYPORT_DEVICE_AUTO,
+    .canvasCols = OSD_HD_COLS,
+    .canvasRows = OSD_HD_ROWS,
+);
 
 static displayPort_t mspDisplayPort;
 
@@ -93,7 +104,7 @@ static int screenSize(const displayPort_t *displayPort) {
 }
 
 static int writeString(displayPort_t *displayPort, uint8_t col, uint8_t row, const char *string) {
-#define MSP_OSD_MAX_STRING_LENGTH 30 // FIXME move this
+#define MSP_OSD_MAX_STRING_LENGTH OSD_CANVAS_COLS_MAX // a string may span a full HD row
     uint8_t buf[MSP_OSD_MAX_STRING_LENGTH + 4];
     int len = strlen(string);
     if (len >= MSP_OSD_MAX_STRING_LENGTH) {
@@ -125,8 +136,14 @@ static bool isSynced(const displayPort_t *displayPort) {
 }
 
 static void resync(displayPort_t *displayPort) {
-    displayPort->rows = 13 + displayPortProfileMsp()->rowAdjust; // XXX Will reflect NTSC/PAL in the future
-    displayPort->cols = 30 + displayPortProfileMsp()->colAdjust;
+    if (vcdProfile()->video_system == VIDEO_SYSTEM_HD) {
+        // HD goggles draw a bigger grid: 53x20 on DJI O3/O4, or what the goggles announced
+        displayPort->rows = constrain(osdCanvasConfig()->canvasRows, OSD_CANVAS_ROWS_MIN, OSD_CANVAS_ROWS_MAX);
+        displayPort->cols = constrain(osdCanvasConfig()->canvasCols, OSD_CANVAS_COLS_MIN, OSD_CANVAS_COLS_MAX);
+    } else {
+        displayPort->rows = 13 + displayPortProfileMsp()->rowAdjust; // XXX Will reflect NTSC/PAL in the future
+        displayPort->cols = 30 + displayPortProfileMsp()->colAdjust;
+    }
     drawScreen(displayPort);
 }
 
