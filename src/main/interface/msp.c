@@ -957,6 +957,19 @@ bool mspProcessOutCommand(uint8_t cmdMSP, sbuf_t *dst) {
         sbufWriteU8(dst, osdCanvasConfig()->displayPortDevice);
         break;
 #endif
+    case MSP_GYRO_HARDWARE: {
+        // API 1.55.3: count, then one gyroSensor_e per gyro (gyro 1 first)
+#ifdef USE_DUAL_GYRO
+        const uint8_t gyroCount = 2;
+#else
+        const uint8_t gyroCount = 1;
+#endif
+        sbufWriteU8(dst, gyroCount);
+        for (uint8_t i = 0; i < gyroCount; i++) {
+            sbufWriteU8(dst, gyroHardwareByIndex(i));
+        }
+        break;
+    }
 #ifdef USE_DSHOT_TELEMETRY
     case MSP_MOTOR_TELEMETRY: {
         // Betaflight layout. invalid is in 1/100 %, over the frames since the previous request.

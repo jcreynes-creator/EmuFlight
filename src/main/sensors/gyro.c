@@ -675,6 +675,27 @@ static bool gyroInitSensor(gyroSensor_t *gyroSensor) {
     return true;
 }
 
+#ifdef USE_DUAL_GYRO
+// Identify an unused gyro (WHO_AM_I and the chip detect routines) without
+// initialising it, so the configurator can name both gyros.
+static gyroSensor_e gyroProbeHardware(gyroDev_t *dev) {
+    const uint8_t activeGyro = detectedSensors[SENSOR_INDEX_GYRO];
+    mpuDetect(dev);
+    const gyroSensor_e hardware = gyroDetect(dev);
+    detectedSensors[SENSOR_INDEX_GYRO] = activeGyro;
+    return hardware;
+}
+#endif
+
+gyroSensor_e gyroHardwareByIndex(uint8_t index) {
+#ifdef USE_DUAL_GYRO
+    if (index == 1) {
+        return gyroSensor2.gyroDev.gyroHardware;
+    }
+#endif
+    return index == 0 ? gyroSensor1.gyroDev.gyroHardware : GYRO_NONE;
+}
+
 bool gyroInit(void) {
 #ifdef USE_GYRO_OVERFLOW_CHECK
     overflowAxisMask = gyroConfig()->checkOverflow;
@@ -727,10 +748,37 @@ bool gyroInit(void) {
     gyroSensor1.gyroDev.gyroAlign = GYRO_1_ALIGN;
 #endif
     spiSetBusInstance(&gyroSensor1.gyroDev.dev, SPI_DEV_TO_CFG(GYRO_1_SPI_BUS));
-    if (gyroToUse == GYRO_CONFIG_USE_GYRO_1 || gyroToUse == GYRO_CONFIG_USE_GYRO_BOTH) {
+    {
         static DMA_DATA_ZERO_INIT uint8_t gyroBuf1[GYRO_BUF_SIZE];
         gyroSensor1.gyroDev.dev.txBuf = gyroBuf1;
         gyroSensor1.gyroDev.dev.rxBuf = &gyroBuf1[GYRO_BUF_SIZE / 2];
+    }
+    gyroSensor2.gyroDev.gyroAlign = ALIGN_DEFAULT;
+#if defined(GYRO_2_EXTI_PIN)
+    gyroSensor2.gyroDev.mpuIntExtiTag =  IO_TAG(GYRO_2_EXTI_PIN);
+#elif defined(USE_HARDWARE_REVISION_DETECTION)
+    gyroSensor2.gyroDev.mpuIntExtiTag =  selectMPUIntExtiConfigByHardwareRevision();
+#else
+    gyroSensor2.gyroDev.mpuIntExtiTag =  IO_TAG_NONE;
+#endif // GYRO_2_EXTI_PIN
+#ifdef GYRO_2_ALIGN
+    gyroSensor2.gyroDev.gyroAlign = GYRO_2_ALIGN;
+#endif
+    spiSetBusInstance(&gyroSensor2.gyroDev.dev, SPI_DEV_TO_CFG(GYRO_2_SPI_BUS));
+    {
+        static DMA_DATA_ZERO_INIT uint8_t gyroBuf2[GYRO_BUF_SIZE];
+        gyroSensor2.gyroDev.dev.txBuf = gyroBuf2;
+        gyroSensor2.gyroDev.dev.rxBuf = &gyroBuf2[GYRO_BUF_SIZE / 2];
+    }
+    // Identify the gyro that will not be used before the active one is initialised,
+    // so the probe never shares the bus with a running gyro. Detection only: no init,
+    // no EXTI, and its CS is released by the bus driver after each transfer.
+    if (gyroToUse == GYRO_CONFIG_USE_GYRO_2) {
+        gyroSensor1.gyroDev.gyroHardware = gyroProbeHardware(&gyroSensor1.gyroDev);
+    } else if (gyroToUse == GYRO_CONFIG_USE_GYRO_1) {
+        gyroSensor2.gyroDev.gyroHardware = gyroProbeHardware(&gyroSensor2.gyroDev);
+    }
+    if (gyroToUse == GYRO_CONFIG_USE_GYRO_1 || gyroToUse == GYRO_CONFIG_USE_GYRO_BOTH) {
         ret = gyroInitSensor(&gyroSensor1);
         if (!ret) {
             return false; // TODO handle failure of first gyro detection better. - Perhaps update the config to use second gyro then indicate a new failure mode and reboot.
@@ -747,22 +795,7 @@ bool gyroInit(void) {
     gyroHasOverflowProtection =  gyroHasOverflowProtection && gyroSensor1.gyroDev.gyroHasOverflowProtection;
 #endif // USE_DUAL_GYRO
 #ifdef USE_DUAL_GYRO
-    gyroSensor2.gyroDev.gyroAlign = ALIGN_DEFAULT;
-#if defined(GYRO_2_EXTI_PIN)
-    gyroSensor2.gyroDev.mpuIntExtiTag =  IO_TAG(GYRO_2_EXTI_PIN);
-#elif defined(USE_HARDWARE_REVISION_DETECTION)
-    gyroSensor2.gyroDev.mpuIntExtiTag =  selectMPUIntExtiConfigByHardwareRevision();
-#else
-    gyroSensor2.gyroDev.mpuIntExtiTag =  IO_TAG_NONE;
-#endif // GYRO_2_EXTI_PIN
-#ifdef GYRO_2_ALIGN
-    gyroSensor2.gyroDev.gyroAlign = GYRO_2_ALIGN;
-#endif
-    spiSetBusInstance(&gyroSensor2.gyroDev.dev, SPI_DEV_TO_CFG(GYRO_2_SPI_BUS));
     if (gyroToUse == GYRO_CONFIG_USE_GYRO_2 || gyroToUse == GYRO_CONFIG_USE_GYRO_BOTH) {
-        static DMA_DATA_ZERO_INIT uint8_t gyroBuf2[GYRO_BUF_SIZE];
-        gyroSensor2.gyroDev.dev.txBuf = gyroBuf2;
-        gyroSensor2.gyroDev.dev.rxBuf = &gyroBuf2[GYRO_BUF_SIZE / 2];
         ret = gyroInitSensor(&gyroSensor2);
         if (!ret) {
             return false; // TODO handle failure of second gyro detection better. - Perhaps update the config to use first gyro then indicate a new failure mode and reboot.
