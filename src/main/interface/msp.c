@@ -1450,7 +1450,7 @@ bool mspProcessOutCommand(uint8_t cmdMSP, sbuf_t *dst) {
         sbufWriteU8(dst, currentPidProfile->mixer_impl);
         sbufWriteU8(dst, currentPidProfile->mixer_laziness);
         sbufWriteU8(dst, currentPidProfile->mixer_yaw_throttle_comp);
-        sbufWriteU8(dst, currentPidProfile->directFF_yaw);
+        sbufWriteU8(dst, 0); // was df_yaw (removed: it never acted, see f_yaw)
         sbufWriteU8(dst, currentPidProfile->axis_lock_hz);
         sbufWriteU8(dst, currentPidProfile->axis_lock_multiplier);
         sbufWriteU8(dst, currentPidProfile->emuGravityGain);
@@ -2162,7 +2162,7 @@ mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, uint8_t cmdMSP, sbuf_t 
         currentPidProfile->mixer_impl = sbufReadU8(src);
         currentPidProfile->mixer_laziness = sbufReadU8(src);
         currentPidProfile->mixer_yaw_throttle_comp = sbufReadU8(src);
-        currentPidProfile->directFF_yaw = sbufReadU8(src);
+        sbufReadU8(src); // was df_yaw (removed)
         currentPidProfile->axis_lock_hz = sbufReadU8(src);
         currentPidProfile->axis_lock_multiplier = sbufReadU8(src);
         currentPidProfile->emuGravityGain = sbufReadU8(src);

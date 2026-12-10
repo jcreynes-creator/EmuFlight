@@ -93,7 +93,7 @@ typedef struct dFilter_s {
 
 typedef struct pidProfile_s {
     pidf_t  pid[PID_ITEM_COUNT];
-    uint8_t directFF_yaw;                    // a true FF for the yaw
+    uint8_t directFF_yaw;                    // unused: df_yaw was removed (it never acted); kept for the saved layout
     dFilter_t dFilter[3];
 
     uint8_t dterm_filter_type;              // Filter selection for dterm
