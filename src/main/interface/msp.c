@@ -1252,12 +1252,17 @@ bool mspProcessOutCommand(uint8_t cmdMSP, sbuf_t *dst) {
         sbufWriteU8(dst, 1); // Rate numerator, not used anymore
         sbufWriteU8(dst, blackboxGetRateDenom());
         sbufWriteU16(dst, blackboxConfig()->p_ratio);
+        // API 1.55.5, Betaflight layout: sample_rate (unused here, 0), then the field selection
+        sbufWriteU8(dst, 0);
+        sbufWriteU32(dst, blackboxConfig()->fields_disabled_mask);
 #else
         sbufWriteU8(dst, 0); // Blackbox not supported
         sbufWriteU8(dst, 0);
         sbufWriteU8(dst, 0);
         sbufWriteU8(dst, 0);
         sbufWriteU16(dst, 0);
+        sbufWriteU8(dst, 0);
+        sbufWriteU32(dst, 0);
 #endif
         break;
     case MSP_SDCARD_SUMMARY:
@@ -2217,6 +2222,11 @@ mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, uint8_t cmdMSP, sbuf_t 
         } else {
         // p_ratio not specified in MSP, so calculate it from old rateNum and rateDenom
         blackboxConfigMutable()->p_ratio = blackboxCalculatePDenom(rateNum, rateDenom);
+        }
+        if (sbufBytesRemaining(src) >= 5) {
+            // API 1.55.5: sample_rate (ignored), fields_disabled_mask (bit set = field not logged)
+            sbufReadU8(src);
+            blackboxConfigMutable()->fields_disabled_mask = sbufReadU32(src) & ((1U << FLIGHT_LOG_FIELD_SELECT_COUNT) - 1);
         }
         }
         break;
