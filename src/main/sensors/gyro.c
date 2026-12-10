@@ -104,8 +104,8 @@
 
 #ifndef USE_GYRO_IMUF9001
 #include "common/kalman.h"
-#include "flight/rpm_filter.h"
 #endif
+#include "flight/rpm_filter.h"
 
 #if ((FLASH_SIZE > 128) && (defined(USE_GYRO_SPI_ICM20601) || defined(USE_GYRO_SPI_ICM20689) || defined(USE_GYRO_SPI_MPU6500)))
 #define USE_GYRO_SLEW_LIMITER
