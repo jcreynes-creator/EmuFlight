@@ -58,6 +58,12 @@ typedef struct rxConfig_s {
 
     uint8_t showAlteredRc;               // allow you to see rate dynamics in the configurator
     uint8_t sbus_baud_fast; // Select SBus fast baud rate
+    // Betaflight 4.5 RC smoothing (rc_smoothing_type = BETAFLIGHT); appended so saved configs load unchanged
+    uint8_t rc_smoothing_auto_factor_rpy;       // auto cutoff = rx rate * 1.5 / (1 + factor / 10); also feedforward
+    uint8_t rc_smoothing_auto_factor_throttle;
+    uint8_t rc_smoothing_setpoint_cutoff;       // Hz, 0 = auto
+    uint8_t rc_smoothing_throttle_cutoff;       // Hz, 0 = auto
+    uint8_t rc_smoothing_feedforward_cutoff;    // Hz, 0 = auto (any rc_smoothing_type)
 } rxConfig_t;
 
 PG_DECLARE(rxConfig_t, rxConfig);

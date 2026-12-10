@@ -1169,6 +1169,12 @@ bool mspProcessOutCommand(uint8_t cmdMSP, sbuf_t *dst) {
 #else
         sbufWriteU8(dst, 0);
 #endif
+        // API 1.55.5: Betaflight RC smoothing (rc_smoothing_type 2 = BETAFLIGHT)
+        sbufWriteU8(dst, rxConfig()->rc_smoothing_auto_factor_rpy);
+        sbufWriteU8(dst, rxConfig()->rc_smoothing_auto_factor_throttle);
+        sbufWriteU8(dst, rxConfig()->rc_smoothing_setpoint_cutoff);
+        sbufWriteU8(dst, rxConfig()->rc_smoothing_throttle_cutoff);
+        sbufWriteU8(dst, rxConfig()->rc_smoothing_feedforward_cutoff);
         break;
     case MSP_FAILSAFE_CONFIG:
         sbufWriteU8(dst, failsafeConfig()->failsafe_delay);
@@ -2377,7 +2383,7 @@ mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, uint8_t cmdMSP, sbuf_t 
         // Added in MSP API 1.40
         rxConfigMutable()->rcInterpolationChannels = sbufReadU8(src);
 #if defined(USE_RC_SMOOTHING_FILTER)
-        rxConfigMutable()->rc_smoothing_type = sbufReadU8(src);
+        rxConfigMutable()->rc_smoothing_type = MIN(sbufReadU8(src), RC_SMOOTHING_TYPE_BETAFLIGHT);
         rxConfigMutable()->rc_smoothing_input_cutoff = sbufReadU8(src);
         sbufReadU8(src); // was rc_smoothing_derivative_cutoff
         rxConfigMutable()->rc_smoothing_input_type = sbufReadU8(src);
@@ -2404,6 +2410,14 @@ mspResult_e mspProcessInCommand(mspDescriptor_t srcDesc, uint8_t cmdMSP, sbuf_t 
 #else
         sbufReadU8(src);
 #endif
+        }
+        // API 1.55.5: Betaflight RC smoothing
+        if (sbufBytesRemaining(src) >= 5) {
+            rxConfigMutable()->rc_smoothing_auto_factor_rpy = MIN(sbufReadU8(src), 250);
+            rxConfigMutable()->rc_smoothing_auto_factor_throttle = MIN(sbufReadU8(src), 250);
+            rxConfigMutable()->rc_smoothing_setpoint_cutoff = sbufReadU8(src);
+            rxConfigMutable()->rc_smoothing_throttle_cutoff = sbufReadU8(src);
+            rxConfigMutable()->rc_smoothing_feedforward_cutoff = sbufReadU8(src);
         }
         break;
         case MSP_SET_FAILSAFE_CONFIG:
