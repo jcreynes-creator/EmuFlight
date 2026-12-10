@@ -63,7 +63,8 @@ typedef enum {
 
 typedef enum {
     RC_SMOOTHING_TYPE_INTERPOLATION,
-    RC_SMOOTHING_TYPE_FILTER
+    RC_SMOOTHING_TYPE_FILTER,
+    RC_SMOOTHING_TYPE_BETAFLIGHT,   // Betaflight 4.5: PT3 on setpoint and throttle, cutoffs follow the rx rate
 } rcSmoothingType_e;
 
 typedef enum {

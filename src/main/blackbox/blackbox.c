@@ -49,6 +49,7 @@
 
 #include "drivers/compass/compass.h"
 #include "drivers/sensor.h"
+#include "drivers/pwm_output.h"
 #include "drivers/time.h"
 
 #include "fc/config.h"
@@ -246,6 +247,15 @@ static const blackboxDeltaFieldDefinition_t blackboxMainFields[] = {
     {"motor",       5, UNSIGNED, .Ipredict = PREDICT(MOTOR_0), .Iencode = ENCODING(SIGNED_VB),   .Ppredict = PREDICT(AVERAGE_2),     .Pencode = ENCODING(SIGNED_VB), CONDITION(AT_LEAST_MOTORS_6)},
     {"motor",       6, UNSIGNED, .Ipredict = PREDICT(MOTOR_0), .Iencode = ENCODING(SIGNED_VB),   .Ppredict = PREDICT(AVERAGE_2),     .Pencode = ENCODING(SIGNED_VB), CONDITION(AT_LEAST_MOTORS_7)},
     {"motor",       7, UNSIGNED, .Ipredict = PREDICT(MOTOR_0), .Iencode = ENCODING(SIGNED_VB),   .Ppredict = PREDICT(AVERAGE_2),     .Pencode = ENCODING(SIGNED_VB), CONDITION(AT_LEAST_MOTORS_8)},
+    /* eRPM / 100 from bidirectional DShot, as in Betaflight */
+    {"eRPM",        0, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB), .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB), CONDITION(MOTOR_1_HAS_RPM)},
+    {"eRPM",        1, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB), .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB), CONDITION(MOTOR_2_HAS_RPM)},
+    {"eRPM",        2, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB), .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB), CONDITION(MOTOR_3_HAS_RPM)},
+    {"eRPM",        3, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB), .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB), CONDITION(MOTOR_4_HAS_RPM)},
+    {"eRPM",        4, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB), .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB), CONDITION(MOTOR_5_HAS_RPM)},
+    {"eRPM",        5, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB), .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB), CONDITION(MOTOR_6_HAS_RPM)},
+    {"eRPM",        6, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB), .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB), CONDITION(MOTOR_7_HAS_RPM)},
+    {"eRPM",        7, UNSIGNED, .Ipredict = PREDICT(0),       .Iencode = ENCODING(UNSIGNED_VB), .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB), CONDITION(MOTOR_8_HAS_RPM)},
 
     /* Tricopter tail servo */
     {"servo",       5, UNSIGNED, .Ipredict = PREDICT(1500),    .Iencode = ENCODING(SIGNED_VB),   .Ppredict = PREDICT(PREVIOUS),      .Pencode = ENCODING(SIGNED_VB), CONDITION(TRICOPTER)}
@@ -314,6 +324,7 @@ typedef struct blackboxMainState_s {
     int16_t accADC[XYZ_AXIS_COUNT];
     int16_t debug[DEBUG16_VALUE_COUNT];
     int16_t motor[MAX_SUPPORTED_MOTORS];
+    uint16_t erpm[MAX_SUPPORTED_MOTORS];
     int16_t servo[MAX_SUPPORTED_SERVOS];
 
     uint16_t vbatLatest;
@@ -367,7 +378,7 @@ static struct {
 } xmitState;
 
 // Cache for FLIGHT_LOG_FIELD_CONDITION_* test results:
-static uint32_t blackboxConditionCache;
+static uint64_t blackboxConditionCache;
 
 STATIC_ASSERT((sizeof(blackboxConditionCache) * 8) >= FLIGHT_LOG_FIELD_CONDITION_LAST, too_many_flight_log_conditions);
 
@@ -476,6 +487,19 @@ static bool testBlackboxConditionUncached(FlightLogFieldCondition condition) {
         return sensors(SENSOR_ACC) && blackboxConfig()->record_acc && isFieldEnabled(FIELD_SELECT(ACC));
     case FLIGHT_LOG_FIELD_CONDITION_DEBUG:
         return (debugMode != DEBUG_NONE) && isFieldEnabled(FIELD_SELECT(DEBUG));
+    case FLIGHT_LOG_FIELD_CONDITION_MOTOR_1_HAS_RPM:
+    case FLIGHT_LOG_FIELD_CONDITION_MOTOR_2_HAS_RPM:
+    case FLIGHT_LOG_FIELD_CONDITION_MOTOR_3_HAS_RPM:
+    case FLIGHT_LOG_FIELD_CONDITION_MOTOR_4_HAS_RPM:
+    case FLIGHT_LOG_FIELD_CONDITION_MOTOR_5_HAS_RPM:
+    case FLIGHT_LOG_FIELD_CONDITION_MOTOR_6_HAS_RPM:
+    case FLIGHT_LOG_FIELD_CONDITION_MOTOR_7_HAS_RPM:
+    case FLIGHT_LOG_FIELD_CONDITION_MOTOR_8_HAS_RPM:
+#ifdef USE_DSHOT_TELEMETRY
+        return (getMotorCount() >= condition - FLIGHT_LOG_FIELD_CONDITION_MOTOR_1_HAS_RPM + 1) && useDshotTelemetry && isFieldEnabled(FIELD_SELECT(RPM));
+#else
+        return false;
+#endif
     case FLIGHT_LOG_FIELD_CONDITION_NEVER:
         return false;
     default:
@@ -487,13 +511,13 @@ STATIC_UNIT_TESTED void blackboxBuildConditionCache(void) {
     blackboxConditionCache = 0;
     for (FlightLogFieldCondition cond = FLIGHT_LOG_FIELD_CONDITION_FIRST; cond <= FLIGHT_LOG_FIELD_CONDITION_LAST; cond++) {
         if (testBlackboxConditionUncached(cond)) {
-            blackboxConditionCache |= 1 << cond;
+            blackboxConditionCache |= 1ULL << cond;
         }
     }
 }
 
 STATIC_UNIT_TESTED bool testBlackboxCondition(FlightLogFieldCondition condition) {
-    return (blackboxConditionCache & (1 << condition)) != 0;
+    return (blackboxConditionCache & (1ULL << condition)) != 0;
 }
 
 static void blackboxSetState(BlackboxState newState) {
@@ -608,6 +632,11 @@ static void writeIntraframe(void) {
         const int motorCount = getMotorCount();
         for (int x = 1; x < motorCount; x++) {
             blackboxWriteSignedVB(blackboxCurrent->motor[x] - blackboxCurrent->motor[0]);
+        }
+    }
+    for (int x = 0; x < MIN(MAX_SUPPORTED_MOTORS, 8); x++) {
+        if (testBlackboxCondition(FLIGHT_LOG_FIELD_CONDITION_MOTOR_1_HAS_RPM + x)) {
+            blackboxWriteUnsignedVB(blackboxCurrent->erpm[x]);
         }
     }
     if (testBlackboxCondition(FLIGHT_LOG_FIELD_CONDITION_TRICOPTER)) {
@@ -728,6 +757,11 @@ static void writeInterframe(void) {
     }
     if (testBlackboxCondition(FLIGHT_LOG_FIELD_CONDITION_AT_LEAST_MOTORS_1)) {
         blackboxWriteMainStateArrayUsingAveragePredictor(offsetof(blackboxMainState_t, motor),     getMotorCount());
+    }
+    for (int x = 0; x < MIN(MAX_SUPPORTED_MOTORS, 8); x++) {
+        if (testBlackboxCondition(FLIGHT_LOG_FIELD_CONDITION_MOTOR_1_HAS_RPM + x)) {
+            blackboxWriteSignedVB((int32_t)blackboxCurrent->erpm[x] - blackboxLast->erpm[x]);
+        }
     }
     if (testBlackboxCondition(FLIGHT_LOG_FIELD_CONDITION_TRICOPTER)) {
         blackboxWriteSignedVB(blackboxCurrent->servo[5] - blackboxLast->servo[5]);
@@ -994,6 +1028,7 @@ static void loadMainState(timeUs_t currentTimeUs) {
         blackboxCurrent->axisPID_P[i] = pidData[i].P;
         blackboxCurrent->axisPID_I[i] = pidData[i].I;
         blackboxCurrent->axisPID_D[i] = pidData[i].D;
+        blackboxCurrent->axisPID_F[i] = lrintf(pidData[i].F);
         blackboxCurrent->gyroADC[i] = lrintf(gyro.gyroADCf[i]);
         blackboxCurrent->gyroUnfilt[i] = lrintf(gyro.gyroADC[i]);
 #if defined(USE_ACC)
@@ -1018,6 +1053,9 @@ static void loadMainState(timeUs_t currentTimeUs) {
     const int motorCount = getMotorCount();
     for (int i = 0; i < motorCount; i++) {
         blackboxCurrent->motor[i] = motor[i];
+#ifdef USE_DSHOT_TELEMETRY
+        blackboxCurrent->erpm[i] = useDshotTelemetry ? getDshotTelemetry(i) : 0;
+#endif
     }
     blackboxCurrent->vbatLatest = getBatteryVoltageLatest();
     blackboxCurrent->amperageLatest = getAmperageLatest();
@@ -1253,7 +1291,6 @@ static bool blackboxWriteSysinfo(void) {
         BLACKBOX_PRINT_HEADER_LINE("levelPIDHIGH", "%d,%d",                 currentPidProfile->pid[PID_LEVEL_HIGH].P,
                                    currentPidProfile->pid[PID_LEVEL_HIGH].D);
         BLACKBOX_PRINT_HEADER_LINE("magPID", "%d",                          currentPidProfile->pid[PID_MAG].P);
-        BLACKBOX_PRINT_HEADER_LINE("df_yaw", "%d",                          currentPidProfile->directFF_yaw);
         BLACKBOX_PRINT_HEADER_LINE("df_angle_low", "%d",                    currentPidProfile->pid[PID_LEVEL_LOW].I);
         BLACKBOX_PRINT_HEADER_LINE("df_angle_high", "%d",                   currentPidProfile->pid[PID_LEVEL_HIGH].I);
         BLACKBOX_PRINT_HEADER_LINE("dterm_filter_type", "%d",               currentPidProfile->dterm_filter_type);

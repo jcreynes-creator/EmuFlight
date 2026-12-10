@@ -67,6 +67,11 @@ void pgResetFn_rxConfig(rxConfig_t *rxConfig) {
                    .rc_smoothing_input_type = RC_SMOOTHING_INPUT_PT2,
                    .showAlteredRc = 0,
                    .sbus_baud_fast = false,
+                   .rc_smoothing_auto_factor_rpy = 30,
+                   .rc_smoothing_auto_factor_throttle = 30,
+                   .rc_smoothing_setpoint_cutoff = 0,
+                   .rc_smoothing_throttle_cutoff = 0,
+                   .rc_smoothing_feedforward_cutoff = 0,
                   );
 #ifdef RX_CHANNELS_TAER
     parseRcChannels("TAER1234", rxConfig);

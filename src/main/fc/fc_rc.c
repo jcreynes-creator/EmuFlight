@@ -530,7 +530,6 @@ FAST_CODE uint8_t processRcSmoothingFilter(void) {
 // Runs once per rx frame on the raw (unsmoothed) setpoint, then a PT3 smooths it at the PID rate.
 // Nothing runs while f_roll/f_pitch/f_yaw are all 0.
 #define FEEDFORWARD_MAX_AVERAGING 4
-#define FEEDFORWARD_SMOOTHING_AUTO_FACTOR 0.375f   // Betaflight auto factor 1.5 / (1 + 30 / 10)
 #define FEEDFORWARD_SMOOTHING_MIN_HZ 15.0f
 
 typedef struct feedforwardRuntime_s {
@@ -591,7 +590,11 @@ static void feedforwardUpdateSmoothing(void) {
     } else {
         feedforwardAvgRxIntervalUs += 0.1f * (intervalUs - feedforwardAvgRxIntervalUs);
     }
-    const float cutoffHz = MAX(FEEDFORWARD_SMOOTHING_MIN_HZ, FEEDFORWARD_SMOOTHING_AUTO_FACTOR * 1e6f / feedforwardAvgRxIntervalUs);
+    // Betaflight: auto cutoff = rx rate * 1.5 / (1 + rc_smoothing_auto_factor / 10), or rc_smoothing_feedforward_cutoff
+    const float autoFactor = 1.5f / (1.0f + rxConfig()->rc_smoothing_auto_factor_rpy / 10.0f);
+    const float cutoffHz = rxConfig()->rc_smoothing_feedforward_cutoff
+        ? rxConfig()->rc_smoothing_feedforward_cutoff
+        : MAX(FEEDFORWARD_SMOOTHING_MIN_HZ, autoFactor * 1e6f / feedforwardAvgRxIntervalUs);
     const float pidDt = targetPidLooptime * 1e-6f;
     if (feedforwardCutoffHz == 0.0f) {
         for (int axis = 0; axis < XYZ_AXIS_COUNT; axis++) {
@@ -717,6 +720,109 @@ FAST_CODE float feedforwardApply(int axis) {
 }
 #endif // USE_FEEDFORWARD
 
+#ifdef USE_RC_SMOOTHING_FILTER
+// RC smoothing ported from Betaflight 4.5 (fc/rc.c processRcSmoothingFilter), rc_smoothing_type = BETAFLIGHT.
+// The rates are applied to the raw rx values once per frame; a PT3 then smooths the setpoint of
+// roll/pitch/yaw and the throttle at the PID rate. Auto cutoffs follow a smoothed rx rate.
+#define RC_SMOOTHING_BF_MIN_CUTOFF_HZ 15
+#define RC_SMOOTHING_BF_PT3_SCALE 1.961459177f
+
+typedef struct rcSmoothingBetaflight_s {
+    bool filterInitialized;
+    bool autoCutoffs;
+    uint8_t sampleCount;
+    float smoothedRxRateHz;
+    float factorSetpoint;
+    float factorThrottle;
+    uint16_t setpointCutoffHz;
+    uint16_t throttleCutoffHz;
+    ptnFilter_t filter[4];
+    float raw[4];
+} rcSmoothingBetaflight_t;
+
+static FAST_RAM_ZERO_INIT rcSmoothingBetaflight_t bfSmoothing;
+
+static void rcSmoothingBetaflightSetCutoffs(void) {
+    const uint16_t oldSetpointCutoffHz = bfSmoothing.setpointCutoffHz;
+    const uint16_t oldThrottleCutoffHz = bfSmoothing.throttleCutoffHz;
+    const uint8_t setpointSetting = rxConfig()->rc_smoothing_setpoint_cutoff;
+    const uint8_t throttleSetting = rxConfig()->rc_smoothing_throttle_cutoff;
+    bfSmoothing.setpointCutoffHz = setpointSetting ? setpointSetting
+        : MAX(RC_SMOOTHING_BF_MIN_CUTOFF_HZ, (uint16_t)(bfSmoothing.smoothedRxRateHz * bfSmoothing.factorSetpoint));
+    bfSmoothing.throttleCutoffHz = throttleSetting ? throttleSetting
+        : MAX(RC_SMOOTHING_BF_MIN_CUTOFF_HZ, (uint16_t)(bfSmoothing.smoothedRxRateHz * bfSmoothing.factorThrottle));
+    const float dT = targetPidLooptime * 1e-6f;
+    for (int i = 0; i < PRIMARY_CHANNEL_COUNT; i++) {
+        const uint16_t cutoffHz = (i == THROTTLE) ? bfSmoothing.throttleCutoffHz : bfSmoothing.setpointCutoffHz;
+        const uint16_t oldCutoffHz = (i == THROTTLE) ? oldThrottleCutoffHz : oldSetpointCutoffHz;
+        if (!bfSmoothing.filterInitialized) {
+            ptnFilterInit(&bfSmoothing.filter[i], 3, cutoffHz, dT);
+            bfSmoothing.filter[i].state[1] = bfSmoothing.filter[i].state[2] = bfSmoothing.filter[i].state[3] = bfSmoothing.raw[i];
+        } else if (cutoffHz != oldCutoffHz) {
+            ptnFilterUpdate(&bfSmoothing.filter[i], cutoffHz, RC_SMOOTHING_BF_PT3_SCALE, dT);
+        }
+    }
+    bfSmoothing.filterInitialized = true;
+    DEBUG_SET(DEBUG_RC_SMOOTHING, 1, bfSmoothing.setpointCutoffHz);
+    DEBUG_SET(DEBUG_RC_SMOOTHING, 2, bfSmoothing.throttleCutoffHz);
+}
+
+static void processRcSmoothingBetaflight(void) {
+    static FAST_RAM_ZERO_INIT bool initialized;
+    if (!initialized) {
+        initialized = true;
+        bfSmoothing.filterInitialized = false;
+        bfSmoothing.factorSetpoint = 1.5f / (1.0f + rxConfig()->rc_smoothing_auto_factor_rpy / 10.0f);
+        bfSmoothing.factorThrottle = 1.5f / (1.0f + rxConfig()->rc_smoothing_auto_factor_throttle / 10.0f);
+        bfSmoothing.autoCutoffs = !rxConfig()->rc_smoothing_setpoint_cutoff || !rxConfig()->rc_smoothing_throttle_cutoff;
+    }
+    if (isRXDataNew) {
+        // raw setpoints from the raw rx values (rates, GPS rescue yaw, deflection)
+        for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
+            calculateSetpointRate(axis);
+            bfSmoothing.raw[axis] = setpointRate[axis];
+        }
+        bfSmoothing.raw[THROTTLE] = rcCommand[THROTTLE];
+        if (!bfSmoothing.autoCutoffs) {
+            if (!bfSmoothing.filterInitialized && targetPidLooptime) {
+                rcSmoothingBetaflightSetCutoffs();
+            }
+        } else if (millis() > 1000 && targetPidLooptime) {
+            static FAST_RAM_ZERO_INIT uint16_t previousRxIntervalUs;
+            static FAST_RAM_ZERO_INIT float prevRxRateHz;
+            const uint16_t rxIntervalUs = currentRxRefreshRate;
+            if (rxIsReceivingSignal() && rcSmoothingRxRateValid(rxIntervalUs)) {
+                // leave out large steps (dropouts, telemetry), as Betaflight does
+                if (ABS(rxIntervalUs - previousRxIntervalUs) < (previousRxIntervalUs - (previousRxIntervalUs / 8))) {
+                    prevRxRateHz += 0.1f * (1e6f / rxIntervalUs - prevRxRateHz);
+                    if (bfSmoothing.sampleCount) {
+                        bfSmoothing.sampleCount--;
+                    } else {
+                        bfSmoothing.smoothedRxRateHz = prevRxRateHz;
+                        rcSmoothingBetaflightSetCutoffs();
+                        bfSmoothing.sampleCount = 3; // recalculate every 4 accepted frames
+                    }
+                }
+                previousRxIntervalUs = rxIntervalUs;
+            } else {
+                bfSmoothing.sampleCount = 0;
+            }
+        }
+        DEBUG_SET(DEBUG_RC_SMOOTHING, 0, lrintf(bfSmoothing.smoothedRxRateHz));
+    }
+    // every PID loop, the last rx values go through the filters
+    for (int i = 0; i < PRIMARY_CHANNEL_COUNT; i++) {
+        const float value = bfSmoothing.filterInitialized ? ptnFilterApply(&bfSmoothing.filter[i], bfSmoothing.raw[i]) : bfSmoothing.raw[i];
+        if (i == THROTTLE) {
+            rcCommand[THROTTLE] = value;
+        } else {
+            setpointRate[i] = value;
+            memcpy((uint32_t*)&setpointRateInt[i], (uint32_t*)&setpointRate[i], sizeof(float));
+        }
+    }
+}
+#endif // USE_RC_SMOOTHING_FILTER
+
 FAST_CODE void processRcCommand(void) {
     uint8_t updatedChannel;
 #ifdef USE_FEEDFORWARD
@@ -725,10 +831,16 @@ FAST_CODE void processRcCommand(void) {
         processFeedforward();
     }
 #endif
+    bool setpointsReady = false;
     switch (rxConfig()->rc_smoothing_type) {
 #ifdef USE_RC_SMOOTHING_FILTER
     case RC_SMOOTHING_TYPE_FILTER:
         updatedChannel = processRcSmoothingFilter();
+        break;
+    case RC_SMOOTHING_TYPE_BETAFLIGHT:
+        processRcSmoothingBetaflight();
+        updatedChannel = FD_YAW + 1; // smoothed setpoints change every loop
+        setpointsReady = true;
         break;
 #endif // USE_RC_SMOOTHING_FILTER
     case RC_SMOOTHING_TYPE_INTERPOLATION:
@@ -742,7 +854,7 @@ FAST_CODE void processRcCommand(void) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunsafe-loop-optimizations"
 #endif
-        for (int axis = FD_ROLL; axis <= maxUpdatedAxis; axis++) {
+        for (int axis = FD_ROLL; axis <= maxUpdatedAxis && !setpointsReady; axis++) {
 #if defined(SIMULATOR_BUILD)
 #pragma GCC diagnostic pop
 #endif
@@ -1047,6 +1159,16 @@ bool rcSmoothingIsEnabled(void) {
 
 #ifdef USE_RC_SMOOTHING_FILTER
 int rcSmoothingGetValue(int whichValue) {
+    if (rxConfig()->rc_smoothing_type == RC_SMOOTHING_TYPE_BETAFLIGHT) {
+        switch (whichValue) {
+        case RC_SMOOTHING_VALUE_INPUT_ACTIVE:
+            return bfSmoothing.setpointCutoffHz;
+        case RC_SMOOTHING_VALUE_AVERAGE_FRAME:
+            return bfSmoothing.smoothedRxRateHz > 0.0f ? lrintf(1e6f / bfSmoothing.smoothedRxRateHz) : 0;
+        default:
+            return 0;
+        }
+    }
     switch (whichValue) {
     case RC_SMOOTHING_VALUE_INPUT_ACTIVE:
         return rcSmoothingData.inputCutoffFrequency;
@@ -1058,6 +1180,13 @@ int rcSmoothingGetValue(int whichValue) {
 }
 
 bool rcSmoothingInitializationComplete(void) {
-    return (rxConfig()->rc_smoothing_type != RC_SMOOTHING_TYPE_FILTER) || rcSmoothingData.filterInitialized;
+    switch (rxConfig()->rc_smoothing_type) {
+    case RC_SMOOTHING_TYPE_FILTER:
+        return rcSmoothingData.filterInitialized;
+    case RC_SMOOTHING_TYPE_BETAFLIGHT:
+        return bfSmoothing.filterInitialized;
+    default:
+        return true;
+    }
 }
 #endif // USE_RC_SMOOTHING_FILTER

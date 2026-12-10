@@ -3834,6 +3834,19 @@ static void cliVersion(char *cmdline) {
 static void cliRcSmoothing(char *cmdline) {
     UNUSED(cmdline);
     cliPrint("# RC Smoothing Type: ");
+    if (rxConfig()->rc_smoothing_type == RC_SMOOTHING_TYPE_BETAFLIGHT) {
+        cliPrintLine("BETAFLIGHT");
+        const uint16_t avgRxFrameUs = rcSmoothingGetValue(RC_SMOOTHING_VALUE_AVERAGE_FRAME);
+        cliPrint("# Detected RX frame rate: ");
+        if (avgRxFrameUs == 0) {
+            cliPrintLine("NO SIGNAL");
+        } else {
+            cliPrintLinef("%d.%dms", avgRxFrameUs / 1000, avgRxFrameUs % 1000);
+        }
+        cliPrintLinef("# Active setpoint cutoff: %dhz %s", rcSmoothingGetValue(RC_SMOOTHING_VALUE_INPUT_ACTIVE),
+                      rxConfig()->rc_smoothing_setpoint_cutoff ? "(manual)" : "(auto)");
+        return;
+    }
     if (rxConfig()->rc_smoothing_type == RC_SMOOTHING_TYPE_FILTER) {
         cliPrintLine("FILTER");
         uint16_t avgRxFrameMs = rcSmoothingGetValue(RC_SMOOTHING_VALUE_AVERAGE_FRAME);

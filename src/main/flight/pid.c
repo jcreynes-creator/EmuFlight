@@ -217,7 +217,6 @@ void resetPidProfile(pidProfile_t *pidProfile) {
     .mixer_laziness = false,
     .mixer_yaw_throttle_comp = true,
     .horizonStrength = 50,
-    .directFF_yaw = 15,
     .dterm_ABG_alpha = 0,
     .dterm_ABG_boost = 275,
     .dterm_ABG_half_life = 50,
@@ -428,7 +427,6 @@ void pidInitConfig(const pidProfile_t *pidProfile) {
         setPointITransition[axis] = pidProfile->setPointITransition[axis] / 100.0f;
         setPointDTransition[axis] = pidProfile->setPointDTransition[axis] / 100.0f;
     }
-    directFF[0] = DIRECT_FF_SCALE * pidProfile->directFF_yaw;
 #ifdef USE_FEEDFORWARD
     bool feedforwardEnabled = false;
     for (int axis = FD_ROLL; axis <= FD_YAW; axis++) {
@@ -896,16 +894,11 @@ void pidController(const pidProfile_t *pidProfile, const rollAndPitchTrims_t *an
         handleCrashRecovery(pidProfile->crash_recovery, angleTrim, axis, currentTimeUs, errorRate, &currentPidSetpoint, &errorRate);
         detectAndSetCrashRecovery(pidProfile->crash_recovery, axis, currentTimeUs, pidData[axis].D, errorRate);
 
-        // -----calculate direct yaw feedforward component
-        // feedforward as betaflight calls it is really a setpoint derivative
-        // this feedforward is literally setpoint * feedforward
-        // since yaw acts different this will only work for yaw
-        // actually this also works in angle mode so pitch and roll have angle mode values
-        float directFeedForward;
+        // -----direct feedforward of the angle modes (df_angle_low/high): self-levelled roll/pitch only.
+        // The acro/yaw direct feedforward (df_yaw) was removed: it never acted; f_roll/f_pitch/f_yaw replace it.
+        float directFeedForward = 0.0f;
         if (axis <= FD_PITCH && pidLevelActive[axis]) {
             directFeedForward = angleModeP[axis] * directFF[axis];
-        } else {
-            directFeedForward = currentPidSetpoint * directFF[axis];
         }
 
 #ifdef USE_FEEDFORWARD
