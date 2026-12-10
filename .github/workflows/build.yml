@@ -255,6 +255,11 @@ jobs:
           cd obj
           rename 's/_Build_.*/.hex/' *.hex
 
+      # A fork names its release after the tag's last number (EmuFlight-PetitPorci-release.5 -> "EmuFlight PetitPorci release 5")
+      - name: Fork release name
+        if: github.repository != 'emuflight/EmuFlight'
+        run: echo "FORK_RELEASE_NAME=EmuFlight PetitPorci release ${GITHUB_REF_NAME##*.}" >> $GITHUB_ENV
+
       #Draft Releases on main Repo
       # could potentially change to ncipollo/release-action as well
       - name: Draft Release Main Repo
@@ -271,7 +276,7 @@ jobs:
           tag: ${{ github.repository == 'emuflight/EmuFlight' && needs.build.outputs.version || github.ref_name }}
           artifacts: obj/*.hex
           artifactContentType: raw
-          name:  ${{ github.repository == 'emuflight/EmuFlight' && 'DRAFT / ' || '' }}EmuFlight ${{ needs.build.outputs.version }} / GitHub Build ${{ github.run_number }}
+          name: ${{ github.repository == 'emuflight/EmuFlight' && format('DRAFT / EmuFlight {0} / GitHub Build {1}', needs.build.outputs.version, github.run_number) || env.FORK_RELEASE_NAME }}
           body: |
             ## EmuFlight ${{ needs.build.outputs.version }}
             ### Build ${{ github.run_number }}

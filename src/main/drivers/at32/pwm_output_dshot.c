@@ -34,6 +34,7 @@
 #include "drivers/time.h"
 #include "drivers/timer.h"
 #include "drivers/pwm_output.h"
+#include "build/debug.h"
 
 static uint8_t dmaMotorTimerCount = 0;
 static motorDmaTimer_t dmaMotorTimers[MAX_DMA_TIMERS];
@@ -69,6 +70,131 @@ static tmr_channel_select_type toCHSelectType(const uint8_t channel, const bool 
         return TMR_SELECT_CHANNEL_4;
     }
 }
+
+// Put the channel in output mode and point its DMA at the timer compare register.
+static FAST_CODE void pwmDshotSetDirectionOutput(motorDmaOutput_t *const motor)
+{
+    const timerHardware_t *const timerHardware = motor->timerHardware;
+    TIM_TypeDef *timer = timerHardware->tim;
+    const uint8_t channel = timerHardware->channel;
+    const bool useNChannel = (timerHardware->output & TIMER_OUTPUT_N_CHANNEL) != 0;
+
+    xDMA_DeInit(motor->dmaRef);
+#ifdef USE_DSHOT_TELEMETRY
+    motor->isInput = false;
+#endif
+
+    // Disable the preload buffer so that CxDT can be written immediately.
+    timerOCPreloadConfig(timer, channel, FALSE);
+    tmr_channel_enable(timer, toCHSelectType(channel, useNChannel), FALSE);
+
+    // The AT32 SDK does not put the channel in output mode itself.
+    switch (channel) {
+    case 1:
+        timer->cm1_output_bit.c1c = 0;
+        break;
+    case 2:
+        timer->cm1_output_bit.c2c = 0;
+        break;
+    case 3:
+        timer->cm2_output_bit.c3c = 0;
+        break;
+    case 4:
+        timer->cm2_output_bit.c4c = 0;
+        break;
+    }
+
+    timerOCInit(timer, channel, &motor->ocInitStruct);
+    tmr_channel_value_set(timer, toCHSelectType(channel, false), 0); // tmr_channel_value_set takes the normal channels only
+    tmr_channel_enable(timer, toCHSelectType(channel, useNChannel), TRUE);
+    timerOCPreloadConfig(timer, channel, TRUE);
+
+    motor->dmaInitStruct.direction = DMA_DIR_MEMORY_TO_PERIPHERAL;
+    xDMA_Init(motor->dmaRef, &motor->dmaInitStruct);
+
+    // Interrupt when the transfer is complete
+    xDMA_ITConfig(motor->dmaRef, DMA_FDT_INT, TRUE);
+}
+
+#ifdef USE_DSHOT_TELEMETRY
+// time the first line switched to input in this cycle; 0 when every line is an output
+static FAST_RAM_ZERO_INIT volatile timeUs_t inputStampUs; // set in the DMA interrupt
+
+static void dshotEnableChannels(uint8_t motorCount)
+{
+    for (int i = 0; i < motorCount; i++) {
+        motorDmaOutput_t *const motor = &dmaMotors[i];
+        if (!motor->configured) {
+            continue;
+        }
+        const bool useNChannel = (motor->timerHardware->output & TIMER_OUTPUT_N_CHANNEL) != 0;
+        tmr_channel_enable(motor->timerHardware->tim, toCHSelectType(motor->timerHardware->channel, useNChannel), TRUE);
+    }
+}
+
+static FAST_CODE void pwmDshotSetDirectionInput(motorDmaOutput_t *const motor)
+{
+    TIM_TypeDef *timer = motor->timerHardware->tim;
+
+    xDMA_DeInit(motor->dmaRef);
+    motor->isInput = true;
+    if (!inputStampUs) {
+        inputStampUs = micros();
+    }
+
+    tmr_period_buffer_enable(timer, FALSE);
+    timer->pr = 0xffffffff;
+
+    tmr_input_channel_init(timer, &motor->icInitStruct, TMR_CHANNEL_INPUT_DIV_1);
+
+    motor->dmaInitStruct.direction = DMA_DIR_PERIPHERAL_TO_MEMORY;
+    xDMA_Init(motor->dmaRef, &motor->dmaInitStruct);
+}
+
+FAST_CODE_NOINLINE bool pwmStartDshotMotorUpdate(uint8_t motorCount)
+{
+    if (!useDshotTelemetry) {
+        return true;
+    }
+    if (inputStampUs) {
+        // every ESC must have finished answering before its line is driven again
+        const timeDelta_t usSinceInput = cmpTimeUs(micros(), inputStampUs);
+        for (int i = 0; i < motorCount; i++) {
+            if (usSinceInput >= 0 && usSinceInput < dmaMotors[i].dshotTelemetryDeadtimeUs) {
+                return false;
+            }
+        }
+    }
+    for (int i = 0; i < motorCount; i++) {
+        motorDmaOutput_t *const motor = &dmaMotors[i];
+        if (!motor->configured) {
+            continue;
+        }
+        if (motor->isInput) {
+            const uint32_t edges = GCR_TELEMETRY_INPUT_LEN - xDMA_GetCurrDataCounter(motor->dmaRef);
+            tmr_dma_request_enable(motor->timerHardware->tim, motor->timerDmaSource, FALSE);
+            if (edges > MIN_GCR_EDGES) {
+                dshotTelemetryMotorState_t *const state = &dshotTelemetryState.motorState[i];
+                state->readCount++;
+                const uint32_t value = decodeDshotTelemetryPacket(motor->dmaBuffer, edges);
+                if (value != 0xffff) {
+                    state->telemetryValue = value;
+                    state->telemetryActive = true;
+                    if (i < 4) {
+                        DEBUG_SET(DEBUG_DSHOT_RPM_TELEMETRY, i, value);
+                    }
+                } else {
+                    state->invalidCount++;
+                }
+            }
+        }
+        pwmDshotSetDirectionOutput(motor);
+    }
+    inputStampUs = 0;
+    dshotEnableChannels(motorCount);
+    return true;
+}
+#endif
 
 uint8_t getTimerIndex(TIM_TypeDef *timer)
 {
@@ -120,6 +246,15 @@ FAST_CODE void pwmCompleteDshotMotorUpdate(uint8_t motorCount)
         // Reset the counter so the first pulse has the full width.
         tmr_counter_value_set(dmaMotorTimers[i].timer, 0);
 
+#ifdef USE_DSHOT_TELEMETRY
+        if (useDshotTelemetry) {
+            // the input phase stretched the period to capture the answer
+            tmr_period_buffer_enable(dmaMotorTimers[i].timer, FALSE);
+            tmr_period_value_set(dmaMotorTimers[i].timer, dmaMotorTimers[i].outputPeriod);
+            tmr_period_buffer_enable(dmaMotorTimers[i].timer, TRUE);
+        }
+#endif
+
         // Ensure that overflow events are enabled.
         tmr_overflow_event_disable(dmaMotorTimers[i].timer, FALSE);
 
@@ -135,10 +270,28 @@ FAST_CODE static void motor_DMA_IRQHandler(dmaChannelDescriptor_t *descriptor)
     if (DMA_GET_FLAG_STATUS(descriptor, DMA_IT_TCIF)) {
         motorDmaOutput_t * const motor = &dmaMotors[descriptor->userParam];
 
+#ifdef USE_DSHOT_TELEMETRY
+        if (motor->isInput) {
+            // the capture buffer is full; pwmStartDshotMotorUpdate() reads it
+            DMA_CLEAR_FLAG(descriptor, DMA_IT_TCIF);
+            return;
+        }
+#endif
+
         // Disable the requests before the channel: a pending request would fire the moment the
         // channel is re-enabled and send fake pulses at the start of the next packet.
         tmr_dma_request_enable(motor->timerHardware->tim, motor->timerDmaSource, FALSE);
         xDMA_Cmd(motor->dmaRef, FALSE);
+
+#ifdef USE_DSHOT_TELEMETRY
+        if (useDshotTelemetry) {
+            // frame sent: capture the ESC answer on the same line
+            pwmDshotSetDirectionInput(motor);
+            xDMA_SetCurrDataCounter(motor->dmaRef, GCR_TELEMETRY_INPUT_LEN);
+            xDMA_Cmd(motor->dmaRef, TRUE);
+            tmr_dma_request_enable(motor->timerHardware->tim, motor->timerDmaSource, TRUE);
+        }
+#endif
 
         DMA_CLEAR_FLAG(descriptor, DMA_IT_TCIF);
     }
@@ -174,7 +327,14 @@ bool pwmDshotMotorHardwareConfig(const timerHardware_t *timerHardware, uint8_t m
     motor->dmaRef = dmaRef;
 
     const IO_t motorIO = IOGetByTag(timerHardware->tag);
-    const uint8_t pupMode = (output & TIMER_OUTPUT_INVERTED) ? GPIO_PULL_DOWN : GPIO_PULL_UP;
+    uint8_t pupMode = (output & TIMER_OUTPUT_INVERTED) ? GPIO_PULL_DOWN : GPIO_PULL_UP;
+#ifdef USE_DSHOT_TELEMETRY
+    if (useDshotTelemetry) {
+        // bidirectional DShot is inverted: the line idles high and the ESC answers by pulling it low
+        output ^= TIMER_OUTPUT_INVERTED;
+        pupMode = (output & TIMER_OUTPUT_INVERTED) ? GPIO_PULL_UP : GPIO_PULL_DOWN;
+    }
+#endif
     IOConfigGPIOAF(motorIO, IO_CONFIG(GPIO_MODE_MUX, GPIO_DRIVE_STRENGTH_MODERATE, GPIO_OUTPUT_PUSH_PULL, pupMode), timerHardware->alternateFunction);
 
     if (configureTimer) {
@@ -191,18 +351,26 @@ bool pwmDshotMotorHardwareConfig(const timerHardware_t *timerHardware, uint8_t m
         tmr_base_init(timer, period, prescaler);
     }
 
-    tmr_output_config_type ocConfig;
-    tmr_output_default_para_init(&ocConfig);
-    ocConfig.oc_mode = TMR_OUTPUT_CONTROL_PWM_MODE_A;
+    tmr_output_config_type *const ocConfig = &motor->ocInitStruct;
+    tmr_output_default_para_init(ocConfig);
+    ocConfig->oc_mode = TMR_OUTPUT_CONTROL_PWM_MODE_A;
     if (useNChannel) {
-        ocConfig.occ_output_state = TRUE;
-        ocConfig.occ_idle_state = FALSE;
-        ocConfig.occ_polarity = (output & TIMER_OUTPUT_INVERTED) ? TMR_OUTPUT_ACTIVE_LOW : TMR_OUTPUT_ACTIVE_HIGH;
+        ocConfig->occ_output_state = TRUE;
+        ocConfig->occ_idle_state = FALSE;
+        ocConfig->occ_polarity = (output & TIMER_OUTPUT_INVERTED) ? TMR_OUTPUT_ACTIVE_LOW : TMR_OUTPUT_ACTIVE_HIGH;
     } else {
-        ocConfig.oc_output_state = TRUE;
-        ocConfig.oc_idle_state = FALSE;
-        ocConfig.oc_polarity = (output & TIMER_OUTPUT_INVERTED) ? TMR_OUTPUT_ACTIVE_LOW : TMR_OUTPUT_ACTIVE_HIGH;
+        ocConfig->oc_output_state = TRUE;
+        ocConfig->oc_idle_state = FALSE;
+        ocConfig->oc_polarity = (output & TIMER_OUTPUT_INVERTED) ? TMR_OUTPUT_ACTIVE_LOW : TMR_OUTPUT_ACTIVE_HIGH;
     }
+#ifdef USE_DSHOT_TELEMETRY
+    tmr_input_config_type *const icConfig = &motor->icInitStruct;
+    tmr_input_default_para_init(icConfig);
+    icConfig->input_mapped_select = TMR_CC_CHANNEL_MAPPED_DIRECT;
+    icConfig->input_polarity_select = TMR_INPUT_BOTH_EDGE;
+    icConfig->input_channel_select = toCHSelectType(channel, useNChannel);
+    icConfig->input_filter_value = 2;
+#endif
 
     motor->timerDmaSource = timerDmaSource(channel);
     // timerDmaSources holds one bit per motor channel of a shared timer; clear this motor's bit.
@@ -214,48 +382,20 @@ bool pwmDshotMotorHardwareConfig(const timerHardware_t *timerHardware, uint8_t m
     dmaEnable(dmaIdentifier);
     dmaMuxEnable(dmaIdentifier, dmaMuxId);
 
-    dma_init_type dmaInit;
-    dma_default_para_init(&dmaInit);
-    dmaInit.memory_base_addr = (uint32_t)motor->dmaBuffer;
-    dmaInit.memory_inc_enable = TRUE;
-    dmaInit.memory_data_width = DMA_MEMORY_DATA_WIDTH_WORD;
-    dmaInit.loop_mode_enable = FALSE;
-    dmaInit.buffer_size = (pwmProtocolType == PWM_TYPE_PROSHOT1000) ? PROSHOT_DMA_BUFFER_SIZE : DSHOT_DMA_BUFFER_SIZE;
-    dmaInit.direction = DMA_DIR_MEMORY_TO_PERIPHERAL;
-    dmaInit.peripheral_base_addr = (uint32_t)timerChCCR(timerHardware); // address of the channel's CxDT register
-    dmaInit.peripheral_inc_enable = FALSE;
-    dmaInit.peripheral_data_width = DMA_PERIPHERAL_DATA_WIDTH_WORD;
-    dmaInit.priority = DMA_PRIORITY_HIGH;
+    dma_init_type *const dmaInit = &motor->dmaInitStruct;
+    dma_default_para_init(dmaInit);
+    dmaInit->memory_base_addr = (uint32_t)motor->dmaBuffer;
+    dmaInit->memory_inc_enable = TRUE;
+    dmaInit->memory_data_width = DMA_MEMORY_DATA_WIDTH_WORD;
+    dmaInit->loop_mode_enable = FALSE;
+    dmaInit->buffer_size = (pwmProtocolType == PWM_TYPE_PROSHOT1000) ? PROSHOT_DMA_BUFFER_SIZE : DSHOT_DMA_BUFFER_SIZE;
+    dmaInit->direction = DMA_DIR_MEMORY_TO_PERIPHERAL;
+    dmaInit->peripheral_base_addr = (uint32_t)timerChCCR(timerHardware); // address of the channel's CxDT register
+    dmaInit->peripheral_inc_enable = FALSE;
+    dmaInit->peripheral_data_width = DMA_PERIPHERAL_DATA_WIDTH_WORD;
+    dmaInit->priority = DMA_PRIORITY_HIGH;
 
-    // Disable the preload buffer so that CxDT can be written immediately.
-    timerOCPreloadConfig(timer, channel, FALSE);
-    tmr_channel_enable(timer, toCHSelectType(channel, useNChannel), FALSE);
-
-    // The AT32 SDK does not put the channel in output mode itself.
-    switch (channel) {
-    case 1:
-        timer->cm1_output_bit.c1c = 0;
-        break;
-    case 2:
-        timer->cm1_output_bit.c2c = 0;
-        break;
-    case 3:
-        timer->cm2_output_bit.c3c = 0;
-        break;
-    case 4:
-        timer->cm2_output_bit.c4c = 0;
-        break;
-    }
-
-    timerOCInit(timer, channel, &ocConfig);
-    tmr_channel_value_set(timer, toCHSelectType(channel, false), 0); // tmr_channel_value_set takes the normal channels only
-    tmr_channel_enable(timer, toCHSelectType(channel, useNChannel), TRUE);
-    timerOCPreloadConfig(timer, channel, TRUE);
-
-    xDMA_Init(dmaRef, &dmaInit);
-
-    // Interrupt when the transfer is complete
-    xDMA_ITConfig(dmaRef, DMA_FDT_INT, TRUE);
+    pwmDshotSetDirectionOutput(motor);
 
     dmaSetHandler(dmaIdentifier, motor_DMA_IRQHandler, NVIC_BUILD_PRIORITY(1, 2), motorIndex);
 
@@ -265,6 +405,16 @@ bool pwmDshotMotorHardwareConfig(const timerHardware_t *timerHardware, uint8_t m
         tmr_output_enable(timer, TRUE);
         tmr_counter_enable(timer, TRUE);
     }
+
+#ifdef USE_DSHOT_TELEMETRY
+    // frame length + time for the ESC to switch the line and answer
+    motor->dshotTelemetryDeadtimeUs = DSHOT_TELEMETRY_DEADTIME_US + 1000000 * (16 * MOTOR_BITLENGTH) / getDshotHz(pwmProtocolType);
+    motor->timer->outputPeriod = MOTOR_BITLENGTH - 1;
+    if (useDshotTelemetry) {
+        // hold the line low until the first frame, so the ESC does not see a high line at boot (bootloader entry)
+        *timerChCCR(timerHardware) = 0xffff;
+    }
+#endif
 
     motor->configured = true;
 

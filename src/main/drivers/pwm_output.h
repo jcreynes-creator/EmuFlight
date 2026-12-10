@@ -173,7 +173,18 @@ typedef struct {
     LL_TIM_OC_InitTypeDef ocInitStruct;
     LL_TIM_IC_InitTypeDef icInitStruct;
     LL_DMA_InitTypeDef dmaInitStruct;
+#elif defined(STM32F4)
+    TIM_OCInitTypeDef ocInitStruct;
+    TIM_ICInitTypeDef icInitStruct;
+    DMA_InitTypeDef dmaInitStruct;
 #endif
+#endif
+#ifdef AT32F4
+    tmr_output_config_type ocInitStruct;  // kept without telemetry too: the output set-up reuses it
+#ifdef USE_DSHOT_TELEMETRY
+    tmr_input_config_type icInitStruct;
+#endif
+    dma_init_type dmaInitStruct;
 #endif
 #if defined(STM32F4) || defined(STM32F7) || defined(STM32H7) || defined(AT32F4)
     uint32_t dmaBuffer[DSHOT_DMA_BUFFER_ALLOC_SIZE] __attribute__((aligned(32)));

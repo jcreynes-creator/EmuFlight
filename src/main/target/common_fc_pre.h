@@ -84,12 +84,6 @@
 // DShot and SPI DMA buffers must stay in AXI SRAM where DMA controllers can reach them
 #define USE_DMA_RAM
 #define USE_DSHOT
-// Bidirectional DShot (eRPM telemetry on the motor line) and the RPM notch filter it feeds.
-// Both stay idle at run time until dshot_bidir is ON.
-#define USE_DSHOT_TELEMETRY
-#define USE_RPM_FILTER
-// Dynamic idle holds a minimum motor RPM; idle until dyn_idle_min_rpm > 0 and dshot_bidir is ON
-#define USE_DYN_IDLE
 #define USE_GYRO_DATA_ANALYSE
 #define USE_ADC_INTERNAL
 #define USE_TIMER_UP_CONFIG
@@ -110,6 +104,15 @@
 #define USE_ADC_INTERNAL
 #define USE_USB_MSC
 #define I2C3_OVERCLOCK true
+#endif
+
+#if defined(STM32F4) || defined(STM32F7) || defined(STM32H7) || defined(AT32F4)
+// Bidirectional DShot (eRPM telemetry on the motor line) and the RPM notch filter it feeds.
+// Both stay idle at run time until dshot_bidir is ON.
+#define USE_DSHOT_TELEMETRY
+#define USE_RPM_FILTER
+// Dynamic idle holds a minimum motor RPM; idle until dyn_idle_min_rpm > 0 and dshot_bidir is ON
+#define USE_DYN_IDLE
 #endif
 
 #if defined(STM32F4) || defined(STM32F7) || defined(STM32H7)
