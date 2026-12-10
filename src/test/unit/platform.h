@@ -81,6 +81,15 @@ typedef struct {
     uint16_t TIM_OCNIdleState;
 } TIM_OCInitTypeDef;
 
+// input capture and DMA set-ups kept per motor by the bidirectional DShot driver
+typedef struct {
+    void* test;
+} TIM_ICInitTypeDef;
+
+typedef struct {
+    void* test;
+} DMA_InitTypeDef;
+
 #define TIM_OCMode_PWM1 0x0060
 #define TIM_OutputState_Enable 0x0001
 #define TIM_OutputNState_Enable 0x0004
