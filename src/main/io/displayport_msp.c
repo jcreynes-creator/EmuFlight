@@ -55,6 +55,9 @@ PG_RESET_TEMPLATE(osdCanvasConfig_t, osdCanvasConfig,
     .canvasRows = OSD_HD_ROWS,
 );
 
+#define MSP_DISPLAYPORT_SD_ROWS_NTSC 13
+#define MSP_DISPLAYPORT_SD_ROWS_PAL  16
+
 static displayPort_t mspDisplayPort;
 
 #ifdef USE_CLI
@@ -141,7 +144,10 @@ static void resync(displayPort_t *displayPort) {
         displayPort->rows = constrain(osdCanvasConfig()->canvasRows, OSD_CANVAS_ROWS_MIN, OSD_CANVAS_ROWS_MAX);
         displayPort->cols = constrain(osdCanvasConfig()->canvasCols, OSD_CANVAS_COLS_MIN, OSD_CANVAS_COLS_MAX);
     } else {
-        displayPort->rows = 13 + displayPortProfileMsp()->rowAdjust; // XXX Will reflect NTSC/PAL in the future
+        // SD goggles (DJI V1/V2 with msp-osd, Walksnail SD...): 30x16 in PAL, 30x13 otherwise, as in Betaflight.
+        // A fixed 13 rows dropped the three bottom rows and shifted the layout in PAL.
+        const uint8_t sdRows = (vcdProfile()->video_system == VIDEO_SYSTEM_PAL) ? MSP_DISPLAYPORT_SD_ROWS_PAL : MSP_DISPLAYPORT_SD_ROWS_NTSC;
+        displayPort->rows = sdRows + displayPortProfileMsp()->rowAdjust;
         displayPort->cols = 30 + displayPortProfileMsp()->colAdjust;
     }
     drawScreen(displayPort);
