@@ -70,6 +70,16 @@ TEST(DisplayPortMspCanvasTest, AnalogSizedWithoutHd) {
     EXPECT_EQ(13, dp->rows);
 }
 
+TEST(DisplayPortMspCanvasTest, PalGivesSixteenRows) {
+    // SD goggles draw 30x16 in PAL (DJI V1/V2 with msp-osd); 13 rows would drop the three bottom rows
+    displayPort_t *dp = initWith(VIDEO_SYSTEM_PAL, 53, 20);
+    EXPECT_EQ(30, dp->cols);
+    EXPECT_EQ(16, dp->rows);
+    dp = initWith(VIDEO_SYSTEM_NTSC, 53, 20);
+    EXPECT_EQ(30, dp->cols);
+    EXPECT_EQ(13, dp->rows);
+}
+
 TEST(DisplayPortMspCanvasTest, HdUsesCanvas) {
     displayPort_t *dp = initWith(VIDEO_SYSTEM_HD, 53, 20);
     EXPECT_EQ(53, dp->cols);
